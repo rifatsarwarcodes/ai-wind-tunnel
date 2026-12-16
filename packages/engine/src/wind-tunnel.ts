@@ -1,0 +1,220 @@
+import { type Body, BodyPlacer, type Mat3, type Placement, placementOf } from "@tunnel/geometry";
+import type { Gpu } from "@tunnel/gpu";
+import {
+  FieldComparer,
+  latticeViscosity,
+  type SettleProgress,
+  Solver,
+  settle,
+  TUNNEL,
+} from "@tunnel/solver";
+import { Surrogate } from "@tunnel/surrogate";
+import { type Calibration, type CaseEvidence, type Judgement, judge } from "@tunnel/trust";
+import { DoubtMap } from "./doubt.ts";
+
+/** Solver steps in an audit: about a fifth of a full simulation from rest. */
+export const AUDIT_STEPS = 500;
+
+export interface Pose {
+  rotation: Mat3;
+  /** Based on the body's overall length. */
+  reynolds: number;
+}
+
+type Coefficients = [drag: number, side: number, lift: number];
+
+export interface Estimate {
+  coefficients: Coefficients;
+  evidence: CaseEvidence;
+  /** Missing when the tunnel was opened without a calibration. */
+  judgement?: Judgement;
+  /** Frontal area in cells². */
+  area: number;
+  milliseconds: number;
+}
+
+export interface VerifyProgress {
+  state: SettleProgress["state"];
+  /** Total solver steps, the audit included. */
+  steps: number;
+  coefficients: Coefficients;
+  change: number;
+}
+
+/**
+ * Predict, audit, verify: one case at increasing levels of certainty.
+ *
+ * 1. `predict` asks the network. Milliseconds, with the network's own doubt.
+ * 2. `audit` loads the prediction into the real solver and lets it run briefly. The true flow is a
+ *    fixed point of that solver, so a good prediction stays put and a bad one drifts. Because the
+ *    auditor is the very operator that defined the training labels, there is no residual left at
+ *    the true answer to hide behind.
+ * 3. `verify` simply keeps that run going until it settles. Nothing from the audit is thrown away.
+ */
+export class WindTunnel {
+  readonly gpu: Gpu;
+  /** The flow at the current stage; contents change in place. */
+  readonly flow: GPUBuffer;
+  readonly sdf: GPUBuffer;
+  readonly doubt: GPUBuffer;
+
+  private readonly solver: Solver;
+  private readonly surrogate: Surrogate;
+  private readonly placer: BodyPlacer;
+  private readonly comparer: FieldComparer;
+  private readonly map: DoubtMap;
+  private readonly calibration?: Calibration;
+  private placement: Placement = { scale: 1, length: 1 };
+  private pose?: Pose;
+  private area = 1;
+  private seeded = false;
+
+  static async create(
+    gpu: Gpu,
+    model: ArrayBuffer,
+    calibration?: Calibration,
+  ): Promise<WindTunnel> {
+    const solver = await Solver.create(gpu, TUNNEL);
+    const [surrogate, placer, comparer] = await Promise.all([
+      Surrogate.create(gpu, model, TUNNEL, solver.sdf),
+      BodyPlacer.create(gpu, TUNNEL, TUNNEL.center),
+      FieldComparer.create(gpu, TUNNEL),
+    ]);
+    const map = await DoubtMap.create(gpu, TUNNEL, {
+      sdf: solver.sdf,
+      claims: surrogate.doubt,
+      predicted: surrogate.flow,
+      solved: solver.mean,
+    });
+    return new WindTunnel(gpu, solver, surrogate, placer, comparer, map, calibration);
+  }
+
+  private constructor(
+    gpu: Gpu,
+    solver: Solver,
+    surrogate: Surrogate,
+    placer: BodyPlacer,
+    comparer: FieldComparer,
+    map: DoubtMap,
+    calibration?: Calibration,
+  ) {
+    this.gpu = gpu;
+    this.solver = solver;
+    this.surrogate = surrogate;
+    this.placer = placer;
+    this.comparer = comparer;
+    this.map = map;
+    this.calibration = calibration;
+    this.sdf = solver.sdf;
+    this.doubt = map.field;
+    this.flow = gpu.storage("tunnel.flow", solver.mean.size);
+  }
+
+  setBody(body: Body): void {
+    this.placement = placementOf(body);
+    this.placer.setBody(body);
+    this.pose = undefined;
+  }
+
+  /** Cells per body unit, for drawing the body at the right size. */
+  get scale(): number {
+    return this.placement.scale;
+  }
+
+  async setPose(pose: Pose): Promise<void> {
+    this.placer.write(this.sdf, this.placement, pose.rotation);
+    this.seeded = false;
+    this.pose = pose;
+    this.area = await this.placer.frontalArea();
+  }
+
+  /** Places a case directly from a tunnel-frame distance field, bypassing the body. */
+  setField(sdf: Float32Array, length: number, reynolds: number, area: number): void {
+    this.gpu.write(this.sdf, sdf);
+    this.placement = { scale: 1, length };
+    this.pose = { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], reynolds };
+    this.area = area;
+    this.seeded = false;
+  }
+
+  /** @param views 1 while something is being dragged, 8 for the full self-consistency check. */
+  async predict(views: number): Promise<Estimate> {
+    const start = performance.now();
+    const { reynolds } = this.requirePose();
+    const { coefficients } = await this.surrogate.predict(
+      reynolds / this.placement.length,
+      this.area,
+      views,
+    );
+    this.seeded = false;
+    this.show(this.surrogate.flow);
+    return this.report(coefficients, await this.map.measure(false), start);
+  }
+
+  /** Runs the solver on the latest prediction for `steps` and measures how far it moves. */
+  async audit(steps = AUDIT_STEPS): Promise<Estimate> {
+    const start = performance.now();
+    this.seedFromPrediction();
+    // The first half lets the solver react; the second half is what gets measured.
+    const every = 10;
+    const samples = Math.floor(steps / 2 / every);
+    await this.solver.advance(steps - samples * every);
+    this.solver.resetMean();
+    const forces = await this.solver.advanceSampled(samples, every);
+    this.show(this.solver.mean);
+    const mean = (a: number): number => forces.reduce((s, f) => s + f[a], 0) / samples / this.area;
+    return this.report([mean(0), mean(1), mean(2)], await this.map.measure(true), start);
+  }
+
+  /** Continues the audited run, or starts one, until the flow settles. Stops early on abort. */
+  async *verify(signal?: AbortSignal): AsyncGenerator<VerifyProgress, VerifyProgress | undefined> {
+    if (!this.seeded) this.seedFromPrediction();
+    let last: VerifyProgress | undefined;
+    for await (const { state, steps, force, change } of settle(
+      this.gpu,
+      this.solver,
+      this.comparer,
+    )) {
+      if (signal?.aborted) return undefined;
+      this.show(this.solver.mean);
+      const [x, y, z] = force.map((f) => f / this.area);
+      last = { state, steps, change, coefficients: [x, y, z] };
+      yield last;
+    }
+    return last;
+  }
+
+  destroy(): void {
+    this.flow.destroy();
+    for (const part of [this.solver, this.surrogate, this.placer, this.comparer, this.map]) {
+      part.destroy();
+    }
+  }
+
+  private seedFromPrediction(): void {
+    const { reynolds } = this.requirePose();
+    this.solver.setGeometry();
+    this.solver.setViscosity(latticeViscosity({ reynolds, length: this.placement.length }));
+    this.solver.seed(this.surrogate.flow);
+    this.seeded = true;
+  }
+
+  private requirePose(): Pose {
+    if (!this.pose) throw new Error("Choose a body and a pose first");
+    return this.pose;
+  }
+
+  private show(source: GPUBuffer): void {
+    this.gpu.submit((e) => e.copyBufferToBuffer(source, 0, this.flow, 0, source.size));
+  }
+
+  private report(coefficients: Coefficients, evidence: CaseEvidence, start: number): Estimate {
+    return {
+      coefficients,
+      evidence,
+      judgement: this.calibration && judge(this.calibration, evidence),
+      area: this.area,
+      milliseconds: performance.now() - start,
+    };
+  }
+}

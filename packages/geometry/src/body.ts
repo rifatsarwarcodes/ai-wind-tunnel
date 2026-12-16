@@ -44,19 +44,29 @@ function measure(sdf: Float32Array): { volume: number; surface: number } {
   return { volume: volume * h ** 3, surface: surface * h ** 3 };
 }
 
-/** Converts any triangle mesh. Units and position do not matter; proportions are preserved. */
-export async function bodyFromMesh(gpu: Gpu, input: Mesh): Promise<Body> {
+/** A mesh centred and scaled into the body box, plus a light version for computing distances. */
+export interface FittedMesh {
+  full: Mesh;
+  light: Mesh;
+}
+
+/** CPU half of the conversion. Can run in a worker: it only touches plain arrays. */
+export function fitMesh(input: Mesh): FittedMesh {
   const { min, max } = meshBounds(input);
   const center = min.map((v, a) => (v + max[a]) / 2);
-  const half = Math.max(...max.map((v, a) => v - center[a]));
-  const scale = FILL / half;
-  const fitted: Mesh = {
+  const scale = FILL / Math.max(...max.map((v, a) => v - center[a]));
+  const full: Mesh = {
     positions: input.positions.map((v, i) => (v - center[i % 3]) * scale),
     indices: input.indices,
   };
-  let sdf = await bakeMesh(gpu, simplify(fitted, MAX_TRIANGLES), BODY_RES);
+  return { full, light: simplify(full, MAX_TRIANGLES) };
+}
+
+/** GPU half: computes the exact distance field and the size measures used for placement. */
+export async function bakeBody(gpu: Gpu, { full, light }: FittedMesh): Promise<Body> {
+  let sdf = await bakeMesh(gpu, light, BODY_RES);
   let { volume, surface } = measure(sdf);
-  let mesh = fitted;
+  let mesh = full;
   const shell = volume < 1e-3;
   if (shell) {
     const thickness = 2.2 / BODY_RES;
@@ -96,6 +106,9 @@ export function bakeField(shape: Sdf): Mesh {
   const half = Math.max(...max.map((v, a) => v - min[a])) / FILL;
   return meshOf(sample(center, half));
 }
+
+/** Converts any triangle mesh. Units and position do not matter; proportions are preserved. */
+export const bodyFromMesh = (gpu: Gpu, mesh: Mesh): Promise<Body> => bakeBody(gpu, fitMesh(mesh));
 
 export const bodyFromSdf = (gpu: Gpu, shape: Sdf): Promise<Body> =>
   bodyFromMesh(gpu, bakeField(shape));

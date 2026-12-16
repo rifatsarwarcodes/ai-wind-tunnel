@@ -24,6 +24,7 @@
     "@webgpu/types": "^0.1.74",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "webgpu": "^0.6.2"
+    "webgpu": "^0.6.2",
+    "@tunnel/gpu": "workspace:*"
   }
 }
