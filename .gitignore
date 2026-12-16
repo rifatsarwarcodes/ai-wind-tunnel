@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.tsbuildinfo
+coverage/
+.pytest_cache/
+.ruff_cache/
+
+# generated simulation data and training runs are reproducible, never committed
+/data/
+/runs/
