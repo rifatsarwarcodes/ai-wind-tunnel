@@ -3,19 +3,24 @@ import { conformalQuantile, leastSquares, quantile } from "./statistics.ts";
 /**
  * Turns raw signals into statements about the actual error.
  *
- * Two stages have their own calibration. `predicted` uses what the network says about itself.
- * `audited` adds how far the real solver moved the prediction when it was allowed to run on it.
+ * Two stages have their own calibration. Until a prediction is checked, the network's doubt about
+ * itself is all there is. After the audit that doubt is ignored: what counts is how fast the real
+ * solver is still moving the flow.
  */
 export type Stage = "predicted" | "audited";
 
-/** Signals available for a case without knowing the true answer. All relative to inlet speed. */
+/** Signals available for a case without knowing the true answer. Velocities relative to inlet. */
 export interface CaseEvidence {
-  /** Error the network expects, root mean square over the region around the body. */
+  /** Velocity error the network expects, root mean square over the region around the body. */
   expected: number;
-  /** How much symmetric views of the same case disagree. */
+  /** How much symmetric views of the same case disagree, likewise. */
   disagreement: number;
-  /** How far the solver moved the flow during the audit. Only known once audited. */
+  /** Relative drag error the network expects, combined with the disagreement between views. */
+  dragDoubt: number;
+  /** How far the solver moved the prediction in total. This is how wrong the prediction was. */
   drift?: number;
+  /** How far it still moved in the last quarter of the audit. This is how wrong it may still be. */
+  pace?: number;
 }
 
 /** A solved case, used to learn how the signals relate to real errors. */
@@ -30,12 +35,13 @@ export interface CalibrationCase {
 }
 
 export interface StageCalibration {
-  /** log(error) ≈ weights · [1, log signals...] */
-  weights: number[];
+  /** log(error) ≈ offset + slope · log(signal) */
+  offset: number;
+  slope: number;
   /** Added to the log estimate, this makes it an upper bound that holds `coverage` of the time. */
   errorMargin: number;
-  /** Relative drag error not exceeded `coverage` of the time. */
-  dragMargin: number;
+  /** Multiplies the drag signal to give a relative error not exceeded `coverage` of the time. */
+  dragFactor: number;
   /** Multiplies the local doubt map so it bounds the error in 90 % of cells. */
   localFactor: number;
   /** Largest estimate seen during calibration; beyond it the bounds have no statistical basis. */
@@ -50,15 +56,22 @@ export interface Calibration {
   stages: Record<Stage, StageCalibration>;
 }
 
-const signals = (e: CaseEvidence, stage: Stage): number[] => {
-  const own = [Math.log(e.expected + 1e-6), Math.log(e.disagreement + 1e-6)];
-  if (stage === "predicted") return own;
-  if (e.drift === undefined) throw new Error("An audited judgement needs the drift");
-  return [...own, Math.log(e.drift + 1e-6)];
+const FLOOR = 1e-6;
+
+/**
+ * One signal per stage. Combining all of them fits the calibration cases slightly better, but with
+ * correlated signals the weights take on opposite signs and extrapolate wildly to strange shapes.
+ */
+const signal = (e: CaseEvidence, stage: Stage): { flow: number; drag: number } => {
+  if (stage === "predicted") {
+    return { flow: Math.hypot(e.expected, e.disagreement) + FLOOR, drag: e.dragDoubt + FLOOR };
+  }
+  if (e.pace === undefined) throw new Error("An audited judgement needs the pace");
+  return { flow: e.pace + FLOOR, drag: e.pace + FLOOR };
 };
 
-const estimate = (weights: readonly number[], e: CaseEvidence, stage: Stage): number =>
-  signals(e, stage).reduce((s, v, i) => s + v * weights[i + 1], weights[0]);
+const estimate = (c: { offset: number; slope: number }, e: CaseEvidence, stage: Stage): number =>
+  c.offset + c.slope * Math.log(signal(e, stage).flow);
 
 /**
  * Half of the cases fit the estimator and the other half, unseen by the fit, measure its margins.
@@ -71,17 +84,18 @@ export function calibrate(cases: readonly CalibrationCase[], coverage = 0.9): Ca
   const fit = cases.filter((_, i) => i % 2 === 0);
   const held = cases.filter((_, i) => i % 2 === 1);
   const stage = (name: Stage): StageCalibration => {
-    const weights = leastSquares(
-      fit.map((c) => signals(c.evidence, name)),
+    const [offset, slope] = leastSquares(
+      fit.map((c) => [Math.log(signal(c.evidence, name).flow)]),
       fit.map((c) => Math.log(c.error[name])),
     );
-    const guesses = held.map((c) => estimate(weights, c.evidence, name));
+    const guesses = held.map((c) => estimate({ offset, slope }, c.evidence, name));
     const misses = held.map((c, i) => Math.log(c.error[name]) - guesses[i]);
     return {
-      weights,
+      offset,
+      slope,
       errorMargin: conformalQuantile(misses, coverage),
-      dragMargin: conformalQuantile(
-        held.map((c) => c.dragError[name]),
+      dragFactor: conformalQuantile(
+        held.map((c) => c.dragError[name] / signal(c.evidence, name).drag),
         coverage,
       ),
       localFactor: conformalQuantile(
@@ -117,14 +131,14 @@ export interface Judgement {
 const DOUBTFUL = 1.6;
 
 export function judge(calibration: Calibration, evidence: CaseEvidence): Judgement {
-  const stage: Stage = evidence.drift === undefined ? "predicted" : "audited";
+  const stage: Stage = evidence.pace === undefined ? "predicted" : "audited";
   const c = calibration.stages[stage];
-  const error = Math.exp(estimate(c.weights, evidence, stage));
+  const error = Math.exp(estimate(c, evidence, stage));
   return {
     stage,
     error,
     bound: error * Math.exp(c.errorMargin),
-    dragMargin: c.dragMargin,
+    dragMargin: c.dragFactor * signal(evidence, stage).drag,
     verdict:
       error > c.limit ? "unfamiliar" : error > DOUBTFUL * c.typical ? "doubtful" : "ordinary",
   };

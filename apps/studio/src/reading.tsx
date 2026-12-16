@@ -19,6 +19,13 @@ function explain(judgement: Judgement): string {
   return `In nine cases out of ten like this, the flow is off by less than ${limit}.`;
 }
 
+/** Once something better is known, the first guess is compared with it instead of hedged. */
+function miss(guess: number, better: number): string {
+  const off = guess / better - 1;
+  if (Math.abs(off) < 0.005) return "by the AI, spot on";
+  return `by the AI, ${percent(Math.abs(off))} too ${off < 0 ? "low" : "high"}`;
+}
+
 interface Row {
   name: string;
   how: string;
@@ -33,11 +40,12 @@ function rows({ stage, predicted, checked, solve }: State): Row[] {
     const margin = e.judgement && e.judgement.verdict !== "unfamiliar" && e.judgement.dragMargin;
     return margin ? `${drag.toFixed(2)} ± ${(drag * margin).toFixed(2)}` : drag.toFixed(2);
   };
+  const better = (solve ?? checked)?.coefficients[0];
   return [
     {
       name: "Predicted",
-      how: "by the AI",
-      drag: withMargin(predicted),
+      how: predicted && better ? miss(predicted.coefficients[0], better) : "by the AI",
+      drag: better ? predicted?.coefficients[0].toFixed(2) : withMargin(predicted),
       active: stage === "predicted",
     },
     {
