@@ -54,12 +54,21 @@ disagreement, so all of it is model error, obtained from one network without tra
 
 ### Honest margins
 
-Margins come from split conformal prediction, with two choices that make them mean what they say:
+Margins come from split conformal prediction. Four choices make them mean what they say:
 
 1. **The unit is a case, not a cell.** Half a million cells of one flow are strongly correlated. Treating them
    as independent samples produces narrow margins that fail. Every calibration case here is a different
    shape, attitude and speed, drawn the same way as the test cases.
 2. **The margin is on the error itself**: relative velocity error near the body, and drag. Not on a residual.
+3. **One signal per stage.** Before the check it is the network's own doubt. After it, it is the *pace*: how far the
+   solver still moved the flow in the last quarter of the audit. The total *drift* says how wrong the
+   prediction was, the pace says how wrong the checked flow may still be. A first version combined all
+   signals in a regression. It fitted slightly better, gave one of them a negative weight, and could not be trusted
+   on strange shapes.
+4. **The cases look like what people do.** The first version trained and calibrated on randomly tumbled shapes only.
+   Its margins held on the statistics and failed on the very first screen: a car standing straight, a pose that random
+   rotations never produce, had 9 % more drag than predicted with a promised margin of 4 %. Now every third case is
+   straight or turned about a single axis, in all splits.
 
 The promise only covers shapes like those in calibration. For anything that looks worse than everything seen
 in calibration, the interface withdraws the margin instead of printing a comfortable number.
