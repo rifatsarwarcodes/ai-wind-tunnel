@@ -310,12 +310,12 @@ export class Session {
       rotation: eulerToMatrix(this.state.orientation),
       reynolds: this.state.reynolds,
     });
-    this.update({ predicted: await tunnel.predict(1) });
+    this.update({ predicted: await tunnel.predict("quick") });
     await new Promise((resolve) => setTimeout(resolve, stale() ? 0 : PAUSE));
     if (stale()) return;
     await this.runSweep(tunnel, stale);
     if (stale()) return;
-    const predicted = await tunnel.predict(8);
+    const predicted = await tunnel.predict("careful");
     if (stale()) return;
     this.update({ predicted });
     const checked = await tunnel.audit();

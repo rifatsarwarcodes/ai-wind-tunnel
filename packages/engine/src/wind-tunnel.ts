@@ -14,6 +14,8 @@ import { DoubtMap } from "./doubt.ts";
 
 /** Solver steps in an audit: about a fifth of a full simulation from rest. */
 export const AUDIT_STEPS = 500;
+/** Symmetric views in a careful prediction. Margins are calibrated for exactly this many. */
+export const CAREFUL_VIEWS = 8;
 
 export interface Pose {
   rotation: Mat3;
@@ -26,7 +28,7 @@ type Coefficients = [drag: number, side: number, lift: number];
 export interface Estimate {
   coefficients: Coefficients;
   evidence: CaseEvidence;
-  /** Missing when the tunnel was opened without a calibration. */
+  /** Missing after a quick prediction, or when the tunnel was opened without a calibration. */
   judgement?: Judgement;
   /** Frontal area in cells². */
   area: number;
@@ -138,9 +140,13 @@ export class WindTunnel {
     this.seeded = false;
   }
 
-  /** @param views 1 while something is being dragged, 8 for the full self-consistency check. */
-  async predict(views: number): Promise<Estimate> {
+  /**
+   * `quick` takes one look, for use while something is being dragged. It cannot contradict itself,
+   * so it comes without a judgement: reading its silence as confidence would be wrong.
+   */
+  async predict(mode: "quick" | "careful"): Promise<Estimate> {
     const start = performance.now();
+    const views = mode === "careful" ? CAREFUL_VIEWS : 1;
     const { reynolds } = this.requirePose();
     const { coefficients } = await this.surrogate.predict(
       reynolds / this.placement.length,
@@ -149,7 +155,8 @@ export class WindTunnel {
     );
     this.seeded = false;
     this.show(this.surrogate.flow);
-    return this.report(coefficients, await this.map.measure(false), start);
+    const estimate = this.report(coefficients, await this.map.measure(false), start);
+    return mode === "careful" ? estimate : { ...estimate, judgement: undefined };
   }
 
   /**
