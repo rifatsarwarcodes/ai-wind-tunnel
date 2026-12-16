@@ -1,0 +1,16 @@
+{
+  "name": "@tunnel/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tunnel/geometry": "workspace:*",
+    "@tunnel/gpu": "workspace:*",
+    "@tunnel/solver": "workspace:*",
+    "@tunnel/surrogate": "workspace:*",
+    "@tunnel/trust": "workspace:*"
+  }
+}

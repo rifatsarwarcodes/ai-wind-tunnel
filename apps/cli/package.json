@@ -1,0 +1,14 @@
+{
+  "name": "@tunnel/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@tunnel/engine": "workspace:*",
+    "@tunnel/geometry": "workspace:*",
+    "@tunnel/gpu": "workspace:*",
+    "@tunnel/solver": "workspace:*",
+    "@tunnel/surrogate": "workspace:*",
+    "@tunnel/trust": "workspace:*"
+  }
+}

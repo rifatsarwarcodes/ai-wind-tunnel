@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+  - apps/*
+onlyBuiltDependencies:
+  - esbuild
+# webgpu ships prebuilt Dawn binaries; its postinstall only clears a macOS quarantine flag.
+ignoredBuiltDependencies:
+  - webgpu
