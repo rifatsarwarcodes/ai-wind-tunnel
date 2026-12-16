@@ -1,10 +1,12 @@
-export { bakeMesh, bakeMeshShader } from "./bake-mesh.ts";
 export {
   BODY_RES,
   type Body,
+  bakeBody,
   bakeField,
   bodyFromMesh,
   bodyFromSdf,
+  type FittedMesh,
+  fitMesh,
   type Placement,
   placementOf,
 } from "./body.ts";

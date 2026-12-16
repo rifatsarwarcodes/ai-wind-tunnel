@@ -15,6 +15,8 @@ export type ForceSample = readonly [x: number, y: number, z: number];
 /** Most samples a single call can record. */
 const SLOTS = 64;
 const PARAM_BYTES = 16;
+/** Steps handed to the GPU at a time. Short bursts let a page keep drawing while the solver runs. */
+const BURST = 40;
 
 interface Kernels {
   classify: Kernel;
@@ -129,12 +131,15 @@ export class Solver {
   }
 
   /** Advances the flow without measuring anything. */
-  advance(steps: number): void {
-    this.gpu.submit((e) => {
-      const pass = e.beginComputePass();
-      this.recordSteps(pass, steps);
-      pass.end();
-    });
+  async advance(steps: number): Promise<void> {
+    for (let left = steps; left > 0; left -= BURST) {
+      this.gpu.submit((e) => {
+        const pass = e.beginComputePass();
+        this.recordSteps(pass, Math.min(BURST, left));
+        pass.end();
+      });
+      await this.gpu.idle();
+    }
   }
 
   /** Alternates `every` steps with one measurement, `count` times. Returns the measured forces. */
@@ -148,7 +153,7 @@ export class Solver {
     }
     this.samples += count;
     this.gpu.write(this.slotParams, params);
-    // Short command buffers keep the GPU responsive for whatever else is being drawn.
+    let queued = 0;
     for (let slot = 0; slot < count; slot++) {
       const encoder = device.createCommandEncoder();
       if (slot === 0) encoder.clearBuffer(this.history);
@@ -159,6 +164,11 @@ export class Solver {
       this.run(pass, this.kernels.force, force);
       pass.end();
       device.queue.submit([encoder.finish()]);
+      queued += every;
+      if (queued >= BURST) {
+        await this.gpu.idle();
+        queued = 0;
+      }
     }
     return this.readForces(count);
   }
