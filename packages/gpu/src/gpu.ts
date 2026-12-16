@@ -23,12 +23,15 @@ const isBuffer = (r: GPUBuffer | GPUBindingResource): r is GPUBuffer =>
 export class Gpu {
   readonly device: GPUDevice;
   readonly info: GpuInfo;
+  /** Whether shaders may use 16-bit floats, which roughly triples neural network speed. */
+  readonly half: boolean;
   /** Resolves when the device is lost for a reason other than an explicit `destroy()`. */
   readonly lost: Promise<string>;
 
   constructor(device: GPUDevice, info: GpuInfo) {
     this.device = device;
     this.info = info;
+    this.half = device.features.has("shader-f16");
     this.lost = new Promise((resolve) => {
       device.lost.then((l) => {
         if (l.reason !== "destroyed") resolve(l.message);
@@ -135,13 +138,21 @@ export class Gpu {
   }
 }
 
-/** Opens a device from any `GPU` entry point: `navigator.gpu` in browsers, Dawn in Node. */
-export async function requestGpu(entry: GPU | undefined): Promise<Gpu> {
+/**
+ * Opens a device from any `GPU` entry point: `navigator.gpu` in browsers, Dawn in Node.
+ * `half: false` ignores 16-bit support, to exercise the path older GPUs take.
+ */
+export async function requestGpu(
+  entry: GPU | undefined,
+  options: { half?: boolean } = {},
+): Promise<Gpu> {
   if (!entry) throw new Error("WebGPU is not available in this environment");
   const adapter = await entry.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("No WebGPU adapter was found");
   const { limits } = adapter;
+  const half = options.half !== false && adapter.features.has("shader-f16");
   const device = await adapter.requestDevice({
+    requiredFeatures: half ? ["shader-f16"] : [],
     requiredLimits: {
       maxStorageBufferBindingSize: limits.maxStorageBufferBindingSize,
       maxBufferSize: limits.maxBufferSize,

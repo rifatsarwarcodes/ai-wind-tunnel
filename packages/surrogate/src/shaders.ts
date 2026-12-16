@@ -10,6 +10,12 @@ export interface Dims {
   nz: number;
 }
 
+/** Shader-side number type of activations and weights. Everything else stays in f32. */
+const reals = (half: boolean): string =>
+  half
+    ? "enable f16;\nalias Real = f16; alias Four = vec4<f16>; alias Block = mat4x4<f16>;"
+    : "alias Real = f32; alias Four = vec4<f32>; alias Block = mat4x4<f32>;";
+
 const dims = (name: string, d: Dims): string =>
   `const ${name} = vec3<i32>(${d.nx}, ${d.ny}, ${d.nz});`;
 
@@ -26,13 +32,14 @@ fn physical(p: vec3<i32>, s: Symmetry, size: vec3<i32>) -> vec3<i32> {
 }`;
 
 /** Builds the 20 input channels. Mirrors `encode` in training/windtunnel/model.py. */
-export const encodeShader = (full: Dims): string => /* wgsl */ `
+export const encodeShader = (full: Dims, real16: boolean): string => /* wgsl */ `
+${reals(real16)}
 ${dims("FULL", full)}
 const HALF = FULL / 2;
 ${symmetry}
 @group(0) @binding(0) var<uniform> S: Symmetry;
 @group(0) @binding(1) var<storage, read> sdf: array<f32>;
-@group(0) @binding(2) var<storage, read_write> dst: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> dst: array<Four>;
 
 var<private> distance: array<array<f32, ${full.nx}>, 4>;
 var<private> ahead: array<array<f32, ${full.nx}>, 4>;
@@ -70,11 +77,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       }
     }
     let at = u32(x + HALF.x * (row.x + HALF.y * row.y)) * 5u;
-    dst[at] = vec4<f32>(near[0], near[1], near[2], near[3]);
-    dst[at + 1u] = vec4<f32>(near[4], near[5], near[6], near[7]);
-    dst[at + 2u] = vec4<f32>(far[0], far[1], far[2], far[3]);
-    dst[at + 3u] = vec4<f32>(far[4], far[5], far[6], far[7]);
-    dst[at + 4u] = vec4<f32>(up, down, (f32(x) + 0.5) / f32(HALF.x), min(wy, wz));
+    dst[at] = Four(vec4<f32>(near[0], near[1], near[2], near[3]));
+    dst[at + 1u] = Four(vec4<f32>(near[4], near[5], near[6], near[7]));
+    dst[at + 2u] = Four(vec4<f32>(far[0], far[1], far[2], far[3]));
+    dst[at + 3u] = Four(vec4<f32>(far[4], far[5], far[6], far[7]));
+    dst[at + 4u] = Four(vec4<f32>(up, down, (f32(x) + 0.5) / f32(HALF.x), min(wy, wz)));
   }
 }`;
 
@@ -90,7 +97,7 @@ export interface ConvSpec {
   mode: "write" | "act" | "add";
 }
 
-export const convShader = (c: ConvSpec): string => {
+export const convShader = (c: ConvSpec, real16: boolean): string => {
   const [I, O] = [c.inputs / 4, c.outputs / 4];
   const upsample = c.target.nx > c.source.nx;
   const base = c.kernel === 2 ? "p * 2" : upsample ? "p / 2" : "p";
@@ -101,19 +108,20 @@ export const convShader = (c: ConvSpec): string => {
     act: "let y = acc[o] * scale * gain[o]; dst[at + o] = y / (1.0 + exp(-y));",
   }[c.mode];
   return /* wgsl */ `
+${reals(real16)}
 ${dims("SRC", c.source)}
 ${dims("DST", c.target)}
-@group(0) @binding(0) var<storage, read> src: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> weights: array<mat4x4<f32>>;
-@group(0) @binding(2) var<storage, read> bias: array<vec4<f32>, ${O}>;
-@group(0) @binding(3) var<storage, read_write> dst: array<vec4<f32>>;
-${c.mode === "act" ? `@group(0) @binding(4) var<storage, read> gain: array<vec4<f32>, ${O}>;` : ""}
+@group(0) @binding(0) var<storage, read> src: array<Four>;
+@group(0) @binding(1) var<storage, read> weights: array<Block>;
+@group(0) @binding(2) var<storage, read> bias: array<Four, ${O}>;
+@group(0) @binding(3) var<storage, read_write> dst: array<Four>;
+${c.mode === "act" ? `@group(0) @binding(4) var<storage, read> gain: array<Four, ${O}>;` : ""}
 
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let p = vec3<i32>(gid);
   if (any(p >= DST)) { return; }
-  var acc: array<vec4<f32>, ${O}>;
+  var acc: array<Four, ${O}>;
   for (var o = 0u; o < ${O}u; o++) { acc[o] = bias[o]; }
   let base = ${base};
   var w = 0u;
@@ -135,8 +143,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   ${
     c.mode === "act"
       ? `var power = 0.0;
-  for (var o = 0u; o < ${O}u; o++) { power += dot(acc[o], acc[o]); }
-  let scale = inverseSqrt(power / ${c.outputs}.0 + 1e-6);`
+  for (var o = 0u; o < ${O}u; o++) { let a = vec4<f32>(acc[o]); power += dot(a, a); }
+  let scale = Real(inverseSqrt(power / ${c.outputs}.0 + 1e-6));`
       : ""
   }
   for (var o = 0u; o < ${O}u; o++) { ${store} }
@@ -144,14 +152,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 };
 
 /** Last layer: 48 values per half-resolution voxel become six values for each of its eight cells. */
-export const headShader = (full: Dims, inputs: number): string => /* wgsl */ `
+export const headShader = (full: Dims, inputs: number, real16: boolean): string => /* wgsl */ `
+${reals(real16)}
 ${dims("FULL", full)}
 const HALF = FULL / 2;
 ${symmetry}
 @group(0) @binding(0) var<uniform> S: Symmetry;
-@group(0) @binding(1) var<storage, read> src: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> weights: array<mat4x4<f32>>;
-@group(0) @binding(3) var<storage, read> bias: array<vec4<f32>, 12>;
+@group(0) @binding(1) var<storage, read> src: array<Four>;
+@group(0) @binding(2) var<storage, read> weights: array<Block>;
+@group(0) @binding(3) var<storage, read> bias: array<Four, 12>;
 @group(0) @binding(4) var<storage, read_write> flow: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> stats: array<vec4<f32>>;
 
@@ -160,11 +169,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let p = vec3<i32>(gid);
   if (any(p >= HALF)) { return; }
   let start = u32(p.x + HALF.x * (p.y + HALF.y * p.z)) * ${inputs / 4}u;
+  // Sums stay in f32 here: these are physical values, not activations.
   var out: array<vec4<f32>, 12>;
-  for (var o = 0u; o < 12u; o++) { out[o] = bias[o]; }
+  for (var o = 0u; o < 12u; o++) { out[o] = vec4<f32>(bias[o]); }
   for (var i = 0u; i < ${inputs / 4}u; i++) {
     let v = src[start + i];
-    for (var o = 0u; o < 12u; o++) { out[o] += weights[i * 12u + o] * v; }
+    for (var o = 0u; o < 12u; o++) { out[o] += vec4<f32>(weights[i * 12u + o] * v); }
   }
   for (var k = 0u; k < 8u; k++) {
     let g = k / 4u;

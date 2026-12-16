@@ -109,15 +109,15 @@ export class Surrogate {
     // Many layers share a shape; compile each distinct kernel once.
     const compiled = new Map<string, Promise<Kernel>>();
     for (const { spec } of specs) {
-      const code = convShader(spec);
+      const code = convShader(spec, gpu.half);
       if (!compiled.has(code)) compiled.set(code, gpu.kernel("net.conv", code));
     }
     const kernels = await Promise.all(
-      specs.map(({ spec }) => compiled.get(convShader(spec)) as Promise<Kernel>),
+      specs.map(({ spec }) => compiled.get(convShader(spec, gpu.half)) as Promise<Kernel>),
     );
     const [encode, head, finish] = await Promise.all([
-      gpu.kernel("net.encode", encodeShader(full)),
-      gpu.kernel("net.head", headShader(full, config.channels[0])),
+      gpu.kernel("net.encode", encodeShader(full, gpu.half)),
+      gpu.kernel("net.head", headShader(full, config.channels[0], gpu.half)),
       gpu.kernel("net.finish", finishShader(full)),
     ]);
     return new Surrogate(gpu, tensors, config, full, sdf, specs, kernels, encode, head, finish);
@@ -142,22 +142,24 @@ export class Surrogate {
     this.headKernel = head;
     this.finishKernel = finish;
     const cells = full.nx * full.ny * full.nz;
-    const buffer = (name: string, floats: number): GPUBuffer => {
-      const b = gpu.storage(`net.${name}`, floats * 4);
+    const bytes = gpu.half ? 2 : 4;
+    const buffer = (name: string, size: number): GPUBuffer => {
+      const b = gpu.storage(`net.${name}`, size);
       this.buffers.push(b);
       return b;
     };
-    this.flow = buffer("flow", cells * 4);
-    this.doubt = buffer("doubt", cells * 4);
+    const reals = (name: string, count: number): GPUBuffer => buffer(name, count * bytes);
+    this.flow = buffer("flow", cells * 16);
+    this.doubt = buffer("doubt", cells * 16);
 
-    const input = buffer("input", (cells / 8) * INPUTS);
+    const input = reals("input", (cells / 8) * INPUTS);
     const state: GPUBuffer[] = [];
     const hidden: GPUBuffer[] = [];
     let level = half(full);
     for (const width of config.channels) {
-      const floats = level.nx * level.ny * level.nz * width;
-      state.push(buffer(`state${state.length}`, floats));
-      hidden.push(buffer(`hidden${hidden.length}`, floats));
+      const count = level.nx * level.ny * level.nz * width;
+      state.push(reals(`state${state.length}`, count));
+      hidden.push(reals(`hidden${hidden.length}`, count));
       level = half(level);
     }
     this.bottom = state[state.length - 1];
@@ -166,14 +168,14 @@ export class Surrogate {
     const align = gpu.device.limits.minStorageBufferOffsetAlignment;
     let end = 0;
     for (const outputs of [...specs.map((s) => s.spec.outputs), HEAD]) {
-      this.offsets.push({ offset: end, size: outputs * 4 });
-      end += Math.ceil((outputs * 4) / align) * align;
+      this.offsets.push({ offset: end, size: outputs * bytes });
+      end += Math.ceil((outputs * bytes) / align) * align;
     }
-    this.biases = buffer("biases", end / 4);
+    this.biases = buffer("biases", end);
 
     const upload = (name: string, values: Float32Array): GPUBuffer => {
-      const b = buffer(name, values.length);
-      gpu.write(b, values);
+      const b = reals(name, values.length);
+      gpu.write(b, this.toReal(values));
       return b;
     };
     const pick = (ref: BufferRef): GPUBuffer =>
@@ -257,7 +259,10 @@ export class Surrogate {
       );
     }
     await pooled.mapAsync(GPUMapMode.READ);
-    const bottoms = new Float32Array(pooled.getMappedRange().slice(0));
+    const raw = pooled.getMappedRange().slice(0);
+    const bottoms = this.gpu.half
+      ? Float32Array.from(new Float16Array(raw))
+      : new Float32Array(raw);
     pooled.destroy();
     const size = (Math.log(area) - 5) / 0.5;
     const outputs = Array.from({ length: views }, (_, v) =>
@@ -278,13 +283,18 @@ export class Surrogate {
   private writeBiases(speed: number): void {
     const h = this.condition[0].apply([speed]).map(silu);
     const all = this.toBiases.apply(this.condition[1].apply(h).map(silu));
-    const packed = new Float32Array(this.biases.size / 4);
+    const bytes = this.gpu.half ? 2 : 4;
+    const packed = new Float32Array(this.biases.size / bytes);
     let from = 0;
     for (const { offset, size } of this.offsets) {
-      packed.set(all.subarray(from, from + size / 4), offset / 4);
-      from += size / 4;
+      packed.set(all.subarray(from, from + size / bytes), offset / bytes);
+      from += size / bytes;
     }
-    this.gpu.write(this.biases, packed);
+    this.gpu.write(this.biases, this.toReal(packed));
+  }
+
+  private toReal(values: Float32Array): Float32Array | Float16Array {
+    return this.gpu.half ? Float16Array.from(values) : values;
   }
 
   /** Mean of the coarsest features, then two dense layers; returned in physical axes. */
