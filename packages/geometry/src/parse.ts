@@ -1,6 +1,7 @@
 import { type Mesh, meshBounds, meshFromSoup } from "./mesh.ts";
 
 const MAX_TRIANGLES = 4_000_000;
+const UNRECOGNISED = "This isn’t a 3D model the tunnel can read. Use STL, OBJ or GLB";
 
 /** Reads STL (binary or ASCII), OBJ and GLB. The format is detected from content, not the name. */
 export function parseMesh(data: ArrayBuffer): Mesh {
@@ -11,7 +12,7 @@ export function parseMesh(data: ArrayBuffer): Mesh {
 }
 
 function detect(data: ArrayBuffer): Mesh {
-  if (data.byteLength < 15) throw new Error("The file is too small to be a 3D model");
+  if (data.byteLength < 15) throw new Error(UNRECOGNISED);
   const view = new DataView(data);
   if (view.getUint32(0, true) === 0x46546c67) return parseGlb(view);
   // Some binary STL files start with "solid", so the exact length is the only reliable test.
@@ -21,7 +22,7 @@ function detect(data: ArrayBuffer): Mesh {
   const text = new TextDecoder().decode(data);
   if (/^\s*solid\b/.test(text) && /\bvertex\b/.test(text)) return parseAsciiStl(text);
   if (/^\s*v\s+[-\d.]/m.test(text) && /^\s*f\s+\d/m.test(text)) return parseObj(text);
-  throw new Error("Unrecognised file. Use STL, OBJ or GLB");
+  throw new Error(UNRECOGNISED);
 }
 
 function validate(mesh: Mesh): Mesh {

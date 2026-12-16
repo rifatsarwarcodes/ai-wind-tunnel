@@ -11,7 +11,7 @@ const SLICES: { id: SliceField; name: string }[] = [
 /** What the Reynolds number means for something you could hold: a 2 cm model in ordinary air. */
 function everyday(reynolds: number): string {
   const metresPerSecond = (reynolds * 1.5e-5) / 0.02;
-  return `Reynolds ${Math.round(reynolds)}, like a 2 cm model in a ${Math.round(metresPerSecond * 100)} cm/s draught`;
+  return `Reynolds ${Math.round(reynolds)}, like a 2 cm model at ${Math.round(metresPerSecond * 100)} cm/s`;
 }
 
 export function Controls({ session, state }: { session: Session; state: State }) {

@@ -68,6 +68,7 @@ input {
   position: absolute;
   inset: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   pointer-events: none;
 }
@@ -143,7 +144,7 @@ nav {
 footer {
   pointer-events: auto;
   display: grid;
-  grid-template-columns: minmax(20rem, 1fr) minmax(16rem, 21rem) minmax(31rem, 1.2fr);
+  grid-template-columns: minmax(20rem, 1fr) minmax(14rem, 21rem) minmax(29rem, 1.2fr);
   background: var(--panel);
   border-top: 1px solid var(--line);
 }
@@ -485,9 +486,38 @@ li[data-active="true"] output {
   margin: 0;
 }
 
-@media (max-width: 1320px) {
+/* Not enough room for the sentence beside the button, so both go under the numbers. */
+@media (max-width: 1420px) {
+  .reading {
+    grid-template-columns: auto 1fr auto;
+    gap: 0.6rem 1.5rem;
+    align-content: space-between;
+  }
+
+  .certainty {
+    display: contents;
+  }
+
+  .certainty ol {
+    grid-column: 2 / -1;
+  }
+
+  .certainty p {
+    grid-column: 1 / 3;
+  }
+
+  .certainty button {
+    align-self: end;
+  }
+
+  .drag dd {
+    font-size: 3.3rem;
+  }
+}
+
+@media (max-width: 1220px) {
   footer {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     max-height: 58dvh;
     overflow-y: auto;
   }
@@ -501,6 +531,10 @@ li[data-active="true"] output {
   .sweep {
     border-left: 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .sweep {
+    padding-inline: 1.5rem;
   }
 
   .sweep svg {
@@ -518,6 +552,7 @@ li[data-active="true"] output {
   }
 
   nav {
+    order: 1;
     flex-wrap: nowrap;
     margin: 0 -1rem;
     padding: 0 1rem;
@@ -534,12 +569,13 @@ li[data-active="true"] output {
   }
 
   .controls,
+  .sweep,
   .reading {
     padding: 0.9rem 1rem;
   }
 
   .reading {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.8rem;
   }
 
@@ -556,8 +592,8 @@ li[data-active="true"] output {
     font-size: 3rem;
   }
 
-  .certainty {
-    grid-template-columns: 1fr;
+  .certainty :is(ol, p) {
+    grid-column: 1;
   }
 
   .angles {
