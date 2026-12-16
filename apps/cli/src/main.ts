@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { SPLITS, type Split } from "./cases.ts";
 import { generate } from "./dataset.ts";
 import { evaluate } from "./evaluate.ts";
+import { trustFigure } from "./figure.ts";
 import { report, writeCalibration } from "./report.ts";
 import { validate } from "./validate.ts";
 
@@ -16,6 +17,7 @@ const USAGE = `Usage: pnpm tunnel <command> [options]
             --split test  --data data  --model FILE  --out FILE.jsonl
   calibrate Learn error margins from evaluation/calibration.jsonl for the studio
   report    Print the accuracy report from evaluation/{test,unfamiliar,baseline}.jsonl
+  figure    Draw the trust signals against true errors  --out docs/images/trust.svg
   validate  Compare sphere drag with the standard correlation
             --reynolds 20,50,100,200  --out evaluation/validation.json
 `;
@@ -69,6 +71,11 @@ switch (command) {
         JSON.parse(readFileSync(CALIBRATION, "utf8")),
       ),
     );
+    break;
+  }
+  case "figure": {
+    const svg = trustFigure("evaluation/test.jsonl", "evaluation/unfamiliar.jsonl");
+    writeFileSync(values.out ?? "docs/images/trust.svg", svg);
     break;
   }
   case "validate": {
