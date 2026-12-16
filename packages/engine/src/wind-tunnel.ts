@@ -55,6 +55,7 @@ export class WindTunnel {
   readonly gpu: Gpu;
   /** The flow at the current stage; contents change in place. */
   readonly flow: GPUBuffer;
+  /** Distance field belonging to `flow`, in cells. */
   readonly sdf: GPUBuffer;
   readonly doubt: GPUBuffer;
 
@@ -105,9 +106,9 @@ export class WindTunnel {
     this.comparer = comparer;
     this.map = map;
     this.calibration = calibration;
-    this.sdf = solver.sdf;
     this.doubt = map.field;
     this.flow = gpu.storage("tunnel.flow", solver.mean.size);
+    this.sdf = gpu.storage("tunnel.sdf", solver.sdf.size);
   }
 
   setBody(body: Body): void {
@@ -122,7 +123,7 @@ export class WindTunnel {
   }
 
   async setPose(pose: Pose): Promise<void> {
-    this.placer.write(this.sdf, this.placement, pose.rotation);
+    this.placer.write(this.solver.sdf, this.placement, pose.rotation);
     this.seeded = false;
     this.pose = pose;
     this.area = await this.placer.frontalArea();
@@ -130,7 +131,7 @@ export class WindTunnel {
 
   /** Places a case directly from a tunnel-frame distance field, bypassing the body. */
   setField(sdf: Float32Array, length: number, reynolds: number, area: number): void {
-    this.gpu.write(this.sdf, sdf);
+    this.gpu.write(this.solver.sdf, sdf);
     this.placement = { scale: 1, length };
     this.pose = { rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], reynolds };
     this.area = area;
@@ -149,6 +150,18 @@ export class WindTunnel {
     this.seeded = false;
     this.show(this.surrogate.flow);
     return this.report(coefficients, await this.map.measure(false), start);
+  }
+
+  /**
+   * Predicted coefficients for several poses, one network pass each. What is on display stays
+   * untouched, but the tunnel is left in the last pose: set the pose again before auditing.
+   */
+  async *sweep(poses: readonly Pose[]): AsyncGenerator<Coefficients> {
+    for (const pose of poses) {
+      await this.setPose(pose);
+      const cellReynolds = pose.reynolds / this.placement.length;
+      yield (await this.surrogate.predict(cellReynolds, this.area, 1)).coefficients;
+    }
   }
 
   /** Runs the solver on the latest prediction for `steps` and measures how far it moves. */
@@ -186,6 +199,7 @@ export class WindTunnel {
 
   destroy(): void {
     this.flow.destroy();
+    this.sdf.destroy();
     for (const part of [this.solver, this.surrogate, this.placer, this.comparer, this.map]) {
       part.destroy();
     }
@@ -205,7 +219,10 @@ export class WindTunnel {
   }
 
   private show(source: GPUBuffer): void {
-    this.gpu.submit((e) => e.copyBufferToBuffer(source, 0, this.flow, 0, source.size));
+    this.gpu.submit((e) => {
+      e.copyBufferToBuffer(source, 0, this.flow, 0, source.size);
+      e.copyBufferToBuffer(this.solver.sdf, 0, this.sdf, 0, this.sdf.size);
+    });
   }
 
   private report(coefficients: Coefficients, evidence: CaseEvidence, start: number): Estimate {
