@@ -1,0 +1,29 @@
+{
+  "name": "ai-wind-tunnel",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "tunnel": "node apps/cli/src/main.ts",
+    "dev": "pnpm --filter @tunnel/studio dev",
+    "build": "pnpm --filter @tunnel/studio build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "check": "pnpm lint && pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^24.0.0",
+    "@webgpu/types": "^0.1.74",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "webgpu": "^0.6.2"
+  }
+}
