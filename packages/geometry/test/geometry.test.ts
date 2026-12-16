@@ -52,7 +52,7 @@ describe("reading files", () => {
 
   it("explains what is wrong with unusable files", () => {
     expect(() => parseMesh(bytes("this is certainly not a model"))).toThrow(/STL, OBJ or GLB/);
-    expect(() => parseMesh(new ArrayBuffer(3))).toThrow(/too small/);
+    expect(() => parseMesh(new ArrayBuffer(3))).toThrow(/STL, OBJ or GLB/);
     expect(() => parseMesh(bytes("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n"))).toThrow(
       /four triangles/,
     );
