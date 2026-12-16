@@ -8,6 +8,8 @@
   --doubt: #a65000;
   --solved: #0d5f58;
   --focus: #0b4fc4;
+  --drag: #a3226b;
+  --lift: #1456c8;
 
   font-family: "Archivo Variable", system-ui, sans-serif;
   font-size: 15px;
@@ -49,7 +51,7 @@ input {
   position: absolute;
   inset: 0;
   width: 100%;
-  height: calc(100% - 9rem);
+  height: calc(100% - 13rem);
   touch-action: none;
   cursor: grab;
 }
@@ -141,7 +143,7 @@ nav {
 footer {
   pointer-events: auto;
   display: grid;
-  grid-template-columns: minmax(20rem, 1fr) minmax(30rem, 1.25fr);
+  grid-template-columns: minmax(20rem, 1fr) minmax(16rem, 21rem) minmax(31rem, 1.2fr);
   background: var(--panel);
   border-top: 1px solid var(--line);
 }
@@ -282,6 +284,96 @@ button.primary:disabled {
   border-left: 1px solid var(--line);
 }
 
+.share {
+  display: flex;
+  margin-left: auto;
+}
+
+.share .shape:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sweep {
+  display: flex;
+  flex-direction: column;
+  padding: 1rem 1.25rem 0.8rem;
+  border-left: 1px solid var(--line);
+}
+
+.sweep p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.9rem;
+  margin: 0;
+}
+
+.sweep p span:first-child {
+  margin-right: auto;
+}
+
+.sweep .key {
+  color: var(--ink-soft);
+  font-size: 0.87rem;
+}
+
+.sweep i {
+  display: inline-block;
+  width: 0.8rem;
+  height: 2px;
+  vertical-align: middle;
+  background: var(--series);
+}
+
+g.drag,
+span.drag {
+  --series: var(--drag);
+}
+
+g.lift,
+span.lift {
+  --series: var(--lift);
+}
+
+.sweep svg {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  cursor: crosshair;
+}
+
+.sweep text {
+  fill: var(--ink-soft);
+  font-size: 10.5px;
+}
+
+.sweep line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.sweep .grid {
+  opacity: 0.55;
+}
+
+.sweep .zero,
+.sweep .cursor {
+  stroke: var(--ink-soft);
+}
+
+.sweep polyline {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.sweep circle {
+  fill: var(--series);
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+
 dl {
   display: grid;
   grid-template-columns: repeat(2, auto);
@@ -290,7 +382,7 @@ dl {
   margin: 0;
 }
 
-dl .drag {
+dl > .drag {
   grid-column: 1 / -1;
 }
 
@@ -393,7 +485,7 @@ li[data-active="true"] output {
   margin: 0;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1320px) {
   footer {
     grid-template-columns: 1fr;
     max-height: 58dvh;
@@ -404,6 +496,15 @@ li[data-active="true"] output {
     order: -1;
     border-left: 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .sweep {
+    border-left: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .sweep svg {
+    max-width: 30rem;
   }
 
   .tunnel {

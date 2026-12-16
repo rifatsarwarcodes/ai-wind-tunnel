@@ -3,6 +3,8 @@ import { Controls } from "./controls.tsx";
 import { Reading } from "./reading.tsx";
 import { Session } from "./session.ts";
 import { Shapes } from "./shapes.tsx";
+import { Share } from "./share.tsx";
+import { Sweep } from "./sweep.tsx";
 
 export function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -62,6 +64,7 @@ function Interface({ session, canvas }: { session: Session; canvas: HTMLCanvasEl
       <header>
         <h1>AI Wind Tunnel</h1>
         <Shapes session={session} state={state} />
+        <Share session={session} state={state} />
       </header>
       <p className="status" role="status">
         {state.phase === "starting"
@@ -72,6 +75,7 @@ function Interface({ session, canvas }: { session: Session; canvas: HTMLCanvasEl
       </p>
       <footer>
         <Controls session={session} state={state} />
+        <Sweep session={session} state={state} />
         <Reading session={session} state={state} />
       </footer>
       {dropping && <div className="dropzone">Drop the file to put it in the tunnel</div>}
