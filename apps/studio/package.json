@@ -17,7 +17,8 @@
     "@tunnel/trust": "workspace:*",
     "@tunnel/view": "workspace:*",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "@fontsource-variable/archivo": "^5.2.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
