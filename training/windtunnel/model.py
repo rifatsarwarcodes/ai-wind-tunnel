@@ -84,6 +84,7 @@ class Layer(nn.Module):
         x = self.conv(x) + bias[:, :, None, None, None]
         if self.gain is None:
             return x
+        x = x.float()  # squares can overflow when training in half precision
         x = x * (x.square().mean(1, keepdim=True) + 1e-6).rsqrt()
         return F.silu(x * self.gain.view(1, -1, 1, 1, 1))
 
@@ -122,7 +123,7 @@ class Surrogate(nn.Module):
         nn.init.zeros_(self.biases.weight)
         nn.init.zeros_(self.biases.bias)
         # log drag coefficient, side and lift coefficients, then a log error for each
-        self.force = nn.Sequential(nn.Linear(c[-1] + 2, 128), nn.SiLU(), nn.Linear(128, 6))
+        self.force = nn.Sequential(nn.Linear(2 * c[-1] + 2, 128), nn.SiLU(), nn.Linear(128, 6))
 
     def forward(self, sdf: Tensor, cell_reynolds: Tensor, area: Tensor) -> tuple[Tensor, Tensor]:
         speed = condition(cell_reynolds)
@@ -144,14 +145,15 @@ class Surrogate(nn.Module):
             x = run(f"down{level}", x)
         for k in range(config.middle):
             x = block(f"mid_{k}", x)
-        pooled = x.mean((2, 3, 4))
+        # The average knows the whole tunnel, the peak knows the small region next to the body.
+        pooled = torch.cat([x.mean((2, 3, 4)), x.amax((2, 3, 4))], 1)
         for level in reversed(range(len(config.decoder))):
             x = F.interpolate(run(f"up{level}", x), scale_factor=2, mode="nearest") + skips[level]
             for k in range(config.decoder[level]):
                 x = block(f"dec{level}_{k}", x)
         fields = shuffle(run("head", x))
         force = self.force(torch.cat([pooled, speed, size(area)], 1))
-        return fields, force
+        return fields.float(), force.float()
 
     def metadata(self) -> dict:
         return asdict(self.config)

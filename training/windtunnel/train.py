@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import torch
-from torch import Tensor
+from torch import Tensor, nn
 
 from windtunnel.data import Batch, batches, collate, read_case, transform
 from windtunnel.model import Surrogate
@@ -25,8 +25,9 @@ def flow_weights(sdf: Tensor) -> Tensor:
     return weights / weights.sum((1, 2, 3, 4), keepdim=True)
 
 
-def loss_terms(model: Surrogate, batch: Batch) -> dict[str, Tensor]:
-    fields, force = model(batch.sdf, batch.cell_reynolds, batch.area)
+def loss_terms(model: nn.Module, batch: Batch) -> dict[str, Tensor]:
+    with torch.autocast("cuda", torch.float16, enabled=batch.sdf.is_cuda):
+        fields, force = model(batch.sdf, batch.cell_reynolds, batch.area)
     target = batch.flow.clone()
     target[:, 0] -= 1
     weights = flow_weights(batch.sdf)
@@ -89,7 +90,7 @@ def schedule(step: int, total: int, warmup: int = 300) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=Path("../data"))
+    parser.add_argument("--data", type=Path, nargs="+", default=[Path("../data/train")])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=12000)
     parser.add_argument("--batch", type=int, default=4)
@@ -105,7 +106,9 @@ def main() -> None:
         if torch.cuda.is_available()
         else "cpu"
     )
-    paths = sorted((args.data / "train").glob("*.flow"))
+    paths = sorted((p for d in args.data for p in d.rglob("*.flow")), key=lambda p: p.name)
+    if any(not p.name.startswith("train-") for p in paths):
+        raise SystemExit("Only training cases may be used for training")
     held = [read_case(p) for p in paths[:HOLD_OUT]]
     held_batches = [collate(held[i : i + 4], device) for i in range(0, HOLD_OUT, 4)]
     feed = batches(paths[HOLD_OUT:], args.batch, device, args.seed)
@@ -133,17 +136,21 @@ def main() -> None:
     count = sum(p.numel() for p in model.parameters())
     print(f"{device}: {count / 1e6:.2f}M parameters, {len(paths) - HOLD_OUT} cases", flush=True)
 
+    parallel = nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
+    scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
     clock = time.time()
     flips = torch.Generator().manual_seed(args.seed + start)
     for step in range(start, args.steps):
         batch = next(feed)
         batch = transform(batch, *(bool(b) for b in torch.randint(2, (3,), generator=flips)))
-        terms = loss_terms(model, batch)
+        terms = loss_terms(parallel, batch)
         loss = sum(terms.values())
         optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
+        scaler.step(optimizer)
+        scaler.update()
         plan.step()
         with torch.no_grad():
             rate = min(0.999, (step + 1) / (step + 10))
