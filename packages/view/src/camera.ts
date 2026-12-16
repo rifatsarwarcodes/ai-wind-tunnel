@@ -31,7 +31,7 @@ export function orbit({ target, distance, azimuth, elevation }: Camera, aspect: 
   const eye = target.map((t, i) => t + back[i] * distance) as [number, number, number];
   const slope = Math.tan((FIELD_OF_VIEW * Math.PI) / 360);
   // Portrait screens widen the view so the whole tunnel length still fits.
-  const reach = slope * Math.max(1, 1.5 / aspect);
+  const reach = slope * Math.max(1, 1.75 / aspect);
   const dot = (a: readonly number[]): number => a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2];
   const [sx, sy] = [1 / (reach * aspect), 1 / reach];
   const [za, zb] = [FAR / (FAR - NEAR), (-NEAR * FAR) / (FAR - NEAR)];

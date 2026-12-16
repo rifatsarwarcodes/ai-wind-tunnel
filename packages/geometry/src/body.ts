@@ -67,7 +67,8 @@ export async function bakeBody(gpu: Gpu, { full, light }: FittedMesh): Promise<B
   let sdf = await bakeMesh(gpu, light, BODY_RES);
   let { volume, surface } = measure(sdf);
   let mesh = full;
-  const shell = volume < 1e-3;
+  // No sample lies deeper than half a spacing: the surface encloses nothing.
+  const shell = sdf.every((d) => d > -1 / BODY_RES);
   if (shell) {
     const thickness = 2.2 / BODY_RES;
     sdf = sdf.map((d) => Math.abs(d) - thickness);

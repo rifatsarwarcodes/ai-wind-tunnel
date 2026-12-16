@@ -1,7 +1,12 @@
+import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { SPLITS, type Split } from "./cases.ts";
 import { generate } from "./dataset.ts";
 import { evaluate } from "./evaluate.ts";
+import { report, writeCalibration } from "./report.ts";
+import { validate } from "./validate.ts";
+
+const CALIBRATION = "apps/studio/public/model/calibration.json";
 
 const USAGE = `Usage: pnpm tunnel <command> [options]
 
@@ -9,6 +14,10 @@ const USAGE = `Usage: pnpm tunnel <command> [options]
             --split calibration,train  --count 160,1200  --out data
   evaluate  Run the full pipeline on solved cases and record its errors
             --split test  --data data  --model FILE  --out FILE.jsonl
+  calibrate Learn error margins from evaluation/calibration.jsonl for the studio
+  report    Print the accuracy report from evaluation/{test,unfamiliar,baseline}.jsonl
+  validate  Compare sphere drag with the standard correlation
+            --reynolds 20,50,100,200  --out evaluation/validation.json
 `;
 
 const [command, ...rest] = process.argv.slice(2);
@@ -19,6 +28,7 @@ const { values } = parseArgs({
     count: { type: "string", default: "8" },
     data: { type: "string", default: "data" },
     model: { type: "string", default: "apps/studio/public/model/surrogate.safetensors" },
+    reynolds: { type: "string", default: "20,50,100,200" },
     out: { type: "string" },
   },
 });
@@ -40,6 +50,32 @@ switch (command) {
   case "evaluate": {
     const out = values.out ?? `evaluation/${values.split}.jsonl`;
     await evaluate(values.data, oneSplit(values.split), values.model, out);
+    break;
+  }
+  case "calibrate": {
+    const c = writeCalibration("evaluation/calibration.jsonl", values.out ?? CALIBRATION);
+    console.log(JSON.stringify(c, null, 2));
+    break;
+  }
+  case "report": {
+    const baseline = "evaluation/baseline.jsonl";
+    console.log(
+      report(
+        [
+          { name: "familiar shapes", path: "evaluation/test.jsonl" },
+          { name: "unfamiliar shapes", path: "evaluation/unfamiliar.jsonl" },
+        ],
+        existsSync(baseline) ? baseline : undefined,
+        JSON.parse(readFileSync(CALIBRATION, "utf8")),
+      ),
+    );
+    break;
+  }
+  case "validate": {
+    await validate(
+      values.reynolds.split(",").map(Number),
+      values.out ?? "evaluation/validation.json",
+    );
     break;
   }
   default:

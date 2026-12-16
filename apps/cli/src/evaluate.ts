@@ -63,7 +63,7 @@ export async function evaluate(
       drag: Math.abs(drag - truth) / truth,
     });
     tunnel.setField(sdf, header.length, header.reynolds, header.area);
-    const prediction = await tunnel.predict(8);
+    const prediction = await tunnel.predict("careful");
     const predicted = await compare(prediction.coefficients[0]);
     const cellViscosity = header.length / header.reynolds;
     const residual = {
@@ -80,7 +80,7 @@ export async function evaluate(
       });
     }
     // Predicting again drops the audited run, so warm starts are timed from the prediction itself.
-    await tunnel.predict(8);
+    await tunnel.predict("careful");
     let last = { steps: 0, state: "", drag: 0 };
     for await (const p of tunnel.verify()) {
       last = { steps: p.steps, state: p.state, drag: p.coefficients[0] };

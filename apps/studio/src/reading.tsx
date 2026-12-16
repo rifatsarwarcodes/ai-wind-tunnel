@@ -116,5 +116,5 @@ function summary({ stage, predicted, checked, solve }: State): string {
   }
   if (stage === "solving") return "The simulation is taking over from the prediction.";
   const judgement = (checked ?? predicted)?.judgement;
-  return judgement ? explain(judgement) : "Waiting for the first prediction.";
+  return judgement ? explain(judgement) : "A first look. The check starts when the controls rest.";
 }

@@ -11,8 +11,15 @@ import { TUNNEL } from "@tunnel/solver";
 import type { Calibration } from "@tunnel/trust";
 import { type Camera, pickSphere, type SliceField, TunnelView } from "@tunnel/view";
 import { GeometryClient } from "./geometry-client.ts";
+import { vtkImage } from "./vtk.ts";
 
 export type Stage = "predicted" | "checked" | "solving" | "solved";
+
+export interface SweepPoint {
+  pitch: number;
+  drag: number;
+  lift: number;
+}
 
 export interface State {
   phase: "starting" | "ready" | "failed";
@@ -26,12 +33,17 @@ export interface State {
   predicted?: Estimate;
   checked?: Estimate;
   solve?: VerifyProgress;
+  /** Predictions across pitch angles for the current shape, yaw, roll and speed. */
+  sweep: SweepPoint[];
+  /** Full simulations finished at other pitch angles of the same sweep. */
+  solvedPoints: SweepPoint[];
   pressure: boolean;
   slice: SliceField;
 }
 
 const LEVEL: Orientation = { pitch: 0, yaw: 0, roll: 0 };
 export const LIMITS = { pitch: 45, yaw: 90, roll: 90, reynolds: [20, 300] } as const;
+const SWEEP = Array.from({ length: 13 }, (_, i) => -30 + i * 5);
 /** Quiet time after the last change before the slower, more careful steps begin. */
 const PAUSE = 260;
 const HOME: Camera = { target: [57, 32, 29], distance: 152, azimuth: -2.0, elevation: 0.33 };
@@ -52,6 +64,8 @@ export class Session {
     orientation: LEVEL,
     reynolds: 150,
     stage: "predicted",
+    sweep: [],
+    solvedPoints: [],
     pressure: true,
     slice: "none",
   };
@@ -64,10 +78,13 @@ export class Session {
   private view?: TunnelView;
   private calibration?: Calibration;
   private fitted?: FittedMesh;
+  private bodies = 0;
   private radius = 24;
   private camera: Camera = HOME;
   private revision = 0;
   private handled = -1;
+  /** Identifies everything a sweep depends on; pitch alone does not invalidate it. */
+  private sweepKey = "";
   private working = false;
   private solveRequested = false;
   private abort?: AbortController;
@@ -127,6 +144,22 @@ export class Session {
     this.update(change);
   }
 
+  /** The displayed flow as a VTK image file, which ParaView and similar tools open directly. */
+  async exportFlow(): Promise<Blob | undefined> {
+    if (!this.gpu || !this.tunnel) return undefined;
+    const [flow, sdf, doubt] = await Promise.all(
+      [this.tunnel.flow, this.tunnel.sdf, this.tunnel.doubt].map((b) => this.gpu?.readF32(b)),
+    );
+    return flow && sdf && doubt && vtkImage(TUNNEL, { flow, sdf, doubt });
+  }
+
+  /** The current set-up as a link fragment. Uploaded files stay on this computer, so have none. */
+  link(): string | undefined {
+    const { shape, orientation: o, reynolds } = this.state;
+    if (shape.uploaded) return undefined;
+    return `#${[shape.id, o.pitch, o.yaw, o.roll, Math.round(reynolds)].join("/")}`;
+  }
+
   solve(): void {
     this.solveRequested = true;
     this.update({ stage: "solving", solve: undefined });
@@ -170,6 +203,19 @@ export class Session {
     this.gpu?.destroy();
   }
 
+  private restore(): string {
+    const [id, ...numbers] = location.hash.slice(1).split("/");
+    const item = GALLERY.find((g) => g.id === id);
+    const [pitch, yaw, roll, reynolds] = numbers.map(Number);
+    if (!item || numbers.length !== 4 || ![pitch, yaw, roll, reynolds].every(Number.isFinite)) {
+      return GALLERY[0].id;
+    }
+    this.state = { ...this.state, shape: { id, name: item.name, uploaded: false } };
+    this.setOrientation({ pitch, yaw, roll });
+    this.setReynolds(reynolds);
+    return id;
+  }
+
   private async start(): Promise<void> {
     if (!navigator.gpu) {
       throw new Error(
@@ -193,7 +239,7 @@ export class Session {
     this.tunnel = await WindTunnel.create(gpu, model, calibration);
     this.view = await TunnelView.create(gpu, this.canvas, TUNNEL, this.tunnel);
     this.update({ phase: "ready" });
-    await this.chooseGallery(this.state.shape.id);
+    await this.chooseGallery(this.restore());
     this.draw(performance.now());
   }
 
@@ -209,6 +255,7 @@ export class Session {
       await this.settled();
       if (revision !== this.revision || !this.tunnel || !this.view) return;
       this.tunnel.setBody(body);
+      this.bodies += 1;
       this.radius = body.radius * this.tunnel.scale;
       this.fitted = fitted;
       this.view.setMesh(body.mesh.positions, body.mesh.indices);
@@ -263,16 +310,39 @@ export class Session {
       rotation: eulerToMatrix(this.state.orientation),
       reynolds: this.state.reynolds,
     });
-    this.update({ predicted: await tunnel.predict(1) });
+    this.update({ predicted: await tunnel.predict("quick") });
     await new Promise((resolve) => setTimeout(resolve, stale() ? 0 : PAUSE));
     if (stale()) return;
-    const predicted = await tunnel.predict(8);
+    await this.runSweep(tunnel, stale);
+    if (stale()) return;
+    const predicted = await tunnel.predict("careful");
     if (stale()) return;
     this.update({ predicted });
     const checked = await tunnel.audit();
     if (stale()) return;
     this.handled = revision;
     this.update({ checked, stage: this.solveRequested ? "solving" : "checked" });
+  }
+
+  /** Asks the network about a whole range of pitch angles, then returns to the current one. */
+  private async runSweep(tunnel: WindTunnel, stale: () => boolean): Promise<void> {
+    const { orientation, reynolds, shape } = this.state;
+    const key = [shape.id, this.bodies, orientation.yaw, orientation.roll, reynolds].join();
+    if (key === this.sweepKey) return;
+    this.sweepKey = "";
+    this.update({ sweep: [], solvedPoints: [] });
+    const poses = SWEEP.map((pitch) => ({
+      rotation: eulerToMatrix({ ...orientation, pitch }),
+      reynolds,
+    }));
+    const sweep: SweepPoint[] = [];
+    for await (const [drag, , lift] of tunnel.sweep(poses)) {
+      sweep.push({ pitch: SWEEP[sweep.length], drag, lift });
+      if (stale()) return;
+    }
+    this.sweepKey = key;
+    this.update({ sweep });
+    await tunnel.setPose({ rotation: eulerToMatrix(orientation), reynolds });
   }
 
   private async runSolver(tunnel: WindTunnel): Promise<void> {
@@ -283,6 +353,12 @@ export class Session {
     for await (const solve of tunnel.verify(abort.signal)) {
       finished = solve.state === "steady" || solve.state === "unsteady";
       if (!abort.signal.aborted) this.update({ solve, stage: finished ? "solved" : "solving" });
+    }
+    const { solve, orientation, solvedPoints } = this.state;
+    if (finished && solve && this.handled === this.revision) {
+      const [drag, , lift] = solve.coefficients;
+      const others = solvedPoints.filter((p) => p.pitch !== orientation.pitch);
+      this.update({ solvedPoints: [...others, { pitch: orientation.pitch, drag, lift }] });
     }
     if (!finished && this.handled === this.revision) {
       this.update({ stage: "checked", solve: undefined });
