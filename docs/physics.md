@@ -30,14 +30,32 @@ marked unsteady.
 
 ## Validation
 
-<!-- validation -->
+A sphere, 20 cells across, in the product's tunnel and in one with six times the cross-section, compared with
+the Schiller–Naumann drag correlation for open air and with wake lengths from Johnson & Patel.
+
+| Re | Drag, product tunnel (7.7 % blocked) | Drag, large tunnel (1.2 % blocked) | Reference drag | Wake, large tunnel | Reference wake |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 3.31 | 2.81 (+7.5 %) | 2.61 | none | |
+| 50 | 1.87 | 1.63 (+5.8 %) | 1.54 | 0.40 D | 0.40 D |
+| 100 | 1.29 | 1.13 (+3.3 %) | 1.09 | 0.87 D | 0.88 D |
+| 200 | 0.93 | 0.81 (+0.3 %) | 0.81 | 1.43 D | 1.45 D |
+
+The wake, which is the hard part of the flow, matches to within 2 %. Drag in the product tunnel is 16 to 27 %
+above open air. Most of that excess disappears in the larger tunnel, so it comes from the walls, whose
+influence is strongest in slow, sticky flow. What is left at low Reynolds numbers may be the remaining walls or
+the grid; this test does not separate them.
+
+Reference wake lengths are the values of Johnson & Patel as tabulated in a
+[later comparison](https://pmc.ncbi.nlm.nih.gov/articles/PMC8896509/table/T6). Reproduce the table with
+`pnpm tunnel validate --reynolds 20,50,100,200 --out evaluation/validation.json`; raw numbers are in
+[evaluation/validation.json](../evaluation/validation.json).
 
 ## Known limits
 
 - **Grid error.** Doubling the resolution at Re 300, the hardest condition, changes drag by 3.5 % for the
   aircraft, 2.9 % for the wing and 4.4 % for the sphere. That error is part of the training labels.
-- **Walls.** The tunnel is real: its walls squeeze the flow and raise drag, by about 15 % for the bluntest
-  bodies. Coefficients are tunnel values, not free-air values.
+- **Walls.** The tunnel is real: its walls squeeze the flow and raise drag, by 16 to 27 % for a sphere that
+  fills 7.7 % of it, less for slimmer bodies. Coefficients are tunnel values, not free-air values.
 - **Sharp edges** are trimmed by a fraction of a cell. A cube seen edge-on loses about 6 % of its frontal
   area. Solver and measurement see the same trimmed shape.
 - **Thin parts** below one cell (about 2 % of the body length) disappear.
