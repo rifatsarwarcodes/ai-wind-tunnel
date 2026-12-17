@@ -72,6 +72,13 @@ describe("calibrated judgements", () => {
     expect(judge(calibration, strange.evidence).verdict).toBe("unfamiliar");
   });
 
+  it("do not raise the alarm over errors too small to matter", () => {
+    const calibration = calibrate(population(1, 160, 0.01));
+    for (const c of population(5, 50, 0.02)) {
+      expect(judge(calibration, c.evidence).verdict).not.toBe("doubtful");
+    }
+  });
+
   it("widen the drag margin when the signals are worse", () => {
     const calibration = calibrate(population(1, 160));
     const [{ evidence }] = population(4, 1);

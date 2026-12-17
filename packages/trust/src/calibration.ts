@@ -122,24 +122,27 @@ export interface Judgement {
   /** Relative half-width of the drag interval. */
   dragMargin: number;
   /**
-   * ordinary: like the bulk of calibration cases. doubtful: worse than most. unfamiliar: worse than
-   * anything in calibration, so the bounds no longer carry a promise.
+   * ordinary: like the bulk of calibration cases, or so good that it does not matter. doubtful: worse
+   * than most. unfamiliar: worse than anything in calibration, so the bounds carry no promise.
    */
   verdict: "ordinary" | "doubtful" | "unfamiliar";
 }
 
 const DOUBTFUL = 1.6;
+/** Nobody needs a warning about an error below 1 % of the wind speed. */
+const HARMLESS = 0.01;
 
 export function judge(calibration: Calibration, evidence: CaseEvidence): Judgement {
   const stage: Stage = evidence.pace === undefined ? "predicted" : "audited";
   const c = calibration.stages[stage];
   const error = Math.exp(estimate(c, evidence, stage));
+  const bound = error * Math.exp(c.errorMargin);
+  const doubtful = error > DOUBTFUL * c.typical && bound > HARMLESS;
   return {
     stage,
     error,
-    bound: error * Math.exp(c.errorMargin),
+    bound,
     dragMargin: c.dragFactor * signal(evidence, stage).drag,
-    verdict:
-      error > c.limit ? "unfamiliar" : error > DOUBTFUL * c.typical ? "doubtful" : "ordinary",
+    verdict: error > c.limit ? "unfamiliar" : doubtful ? "doubtful" : "ordinary",
   };
 }

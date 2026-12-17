@@ -38,7 +38,9 @@ function rows({ stage, predicted, checked, solve }: State): Row[] {
     if (!e) return undefined;
     const drag = e.coefficients[0];
     const margin = e.judgement && e.judgement.verdict !== "unfamiliar" && e.judgement.dragMargin;
-    return margin ? `${drag.toFixed(2)} ± ${(drag * margin).toFixed(2)}` : drag.toFixed(2);
+    // Rounded up: a margin must never look smaller than it is.
+    const width = (Math.ceil(100 * drag * (margin || 0)) / 100).toFixed(2);
+    return margin ? `${drag.toFixed(2)} ± ${width}` : drag.toFixed(2);
   };
   const better = (solve ?? checked)?.coefficients[0];
   return [
