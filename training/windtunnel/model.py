@@ -64,6 +64,12 @@ def shuffle(x: Tensor) -> Tensor:
     return x.permute(0, 1, 5, 2, 6, 3, 7, 4).reshape(b, c // 8, z * 2, y * 2, w * 2)
 
 
+def normalise(x: Tensor) -> Tensor:
+    """Scales every voxel's feature vector to unit RMS."""
+    x = x.float()  # squares can overflow when training in half precision
+    return x * (x.square().mean(1, keepdim=True) + 1e-6).rsqrt()
+
+
 class Layer(nn.Module):
     """Convolution whose bias depends on speed. `act` adds per-voxel RMS norm, gain and SiLU."""
 
@@ -84,9 +90,7 @@ class Layer(nn.Module):
         x = self.conv(x) + bias[:, :, None, None, None]
         if self.gain is None:
             return x
-        x = x.float()  # squares can overflow when training in half precision
-        x = x * (x.square().mean(1, keepdim=True) + 1e-6).rsqrt()
-        return F.silu(x * self.gain.view(1, -1, 1, 1, 1))
+        return F.silu(normalise(x) * self.gain.view(1, -1, 1, 1, 1))
 
 
 class Surrogate(nn.Module):
@@ -146,7 +150,9 @@ class Surrogate(nn.Module):
         for k in range(config.middle):
             x = block(f"mid_{k}", x)
         # The average knows the whole tunnel, the peak knows the small region next to the body.
-        pooled = torch.cat([x.mean((2, 3, 4)), x.amax((2, 3, 4))], 1)
+        # Without the normalisation nothing bounds the peaks, and training eventually diverges.
+        scaled = normalise(x)
+        pooled = torch.cat([scaled.mean((2, 3, 4)), scaled.amax((2, 3, 4))], 1)
         for level in reversed(range(len(config.decoder))):
             x = F.interpolate(run(f"up{level}", x), scale_factor=2, mode="nearest") + skips[level]
             for k in range(config.decoder[level]):
