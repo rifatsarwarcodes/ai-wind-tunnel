@@ -7,8 +7,8 @@ flowchart LR
   shape[Shape] --> field[Distance field]
   field --> net[Neural network]
   net -->|prediction| solver[Solver]
-  solver -->|drift after 500 steps| trust[Trust]
-  net -->|own doubt| trust
+  net -->|own doubt, before the check| trust[Trust]
+  solver -->|drift and pace over 500 steps| trust
   solver -->|keeps running| truth[Verified flow]
   solver -.->|training cases| net
   trust -.->|calibrated on solved cases| trust
@@ -62,7 +62,7 @@ data generation and the browser removed a whole class of mismatch bugs.
 keeps activations on the solver's device without copies, and the bundle stays near 100 kB of compressed
 script. A test compares every output with PyTorch, for all eight symmetries, in 16-bit and 32-bit mode.
 
-**A convolutional network instead of a transformer or neural operator.** With around a thousand cases and a
+**A convolutional network instead of a transformer or neural operator.** With 1,326 training cases and a
 regular grid, locality is a useful assumption. The design is also measured, not only argued: depthwise 3D
 convolutions looked attractive on paper and were forty times slower to train on this hardware.
 
@@ -75,6 +75,14 @@ the fine-grid answer for thin shapes.
 
 **Characteristic open boundaries.** With a fixed inlet and outlet, sound waves bounced along the tunnel and drag
 rang by 30 %. Letting waves leave through both ends made the labels clean after about 3000 steps.
+
+**Drag is read from averages and peaks of normalised features.** The network predicts drag from its coarsest
+level. An average over the whole tunnel alone blurs the body, so the strongest response of each feature is
+added. Unnormalised, those peaks had no upper bound: one training run diverged after 14,000 steps. Scaling every
+voxel to unit size first fixed that and more than halved the drag error at the same step.
+
+**Training survives divergence.** A non-finite loss rolls back to the checkpoint before the last one and continues
+at half the learning rate. After a few failures it stops with an error instead of burning hours.
 
 **Whole cases as the unit of calibration.** See [research.md](research.md).
 
