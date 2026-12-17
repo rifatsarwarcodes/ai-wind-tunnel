@@ -1,9 +1,9 @@
 import { type PointerEvent, useState } from "react";
-import type { Session, State, SweepPoint } from "./session.ts";
+import { LIMITS, type Session, type State, type SweepPoint } from "./session.ts";
 
 const [WIDTH, HEIGHT] = [320, 148];
 const MARGIN = { left: 24, right: 34, top: 10, bottom: 20 };
-const [FIRST, LAST] = [-30, 30];
+const [FIRST, LAST] = [-LIMITS.pitch, LIMITS.pitch];
 const SERIES = [
   { key: "drag", name: "Drag" },
   { key: "lift", name: "Lift" },
@@ -47,7 +47,7 @@ export function Sweep({ session, state }: { session: Session; state: State }) {
     const t = (px - MARGIN.left) / (WIDTH - MARGIN.left - MARGIN.right);
     return Math.round(Math.min(LAST, Math.max(FIRST, FIRST + t * (LAST - FIRST))));
   };
-  const shown = hover ?? Math.min(LAST, Math.max(FIRST, orientation.pitch));
+  const shown = hover ?? orientation.pitch;
   // Keep the two end labels apart when the lines finish close together.
   const ends = ready ? SERIES.map(({ key }) => y(sweep[sweep.length - 1][key])) : [0, 0];
   const crowd = Math.max(0, 13 - Math.abs(ends[0] - ends[1])) / 2;
@@ -68,7 +68,7 @@ export function Sweep({ session, state }: { session: Session; state: State }) {
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label="Predicted lift and drag coefficients for pitch from −30 to 30 degrees"
+        aria-label="Predicted lift and drag coefficients for pitch from −45 to 45 degrees"
         onPointerMove={(e) => setHover(pitchAt(e))}
         onPointerLeave={() => setHover(undefined)}
         onClick={(e) =>
@@ -89,7 +89,7 @@ export function Sweep({ session, state }: { session: Session; state: State }) {
             </text>
           </g>
         ))}
-        {[-30, -15, 0, 15, 30].map((p) => (
+        {[-45, -30, -15, 0, 15, 30, 45].map((p) => (
           <text key={p} x={x(p)} y={HEIGHT - 5} textAnchor="middle">
             {p}°
           </text>
@@ -109,11 +109,9 @@ export function Sweep({ session, state }: { session: Session; state: State }) {
                 <text x={WIDTH - MARGIN.right + 5} y={ends[i] + 3.5 + nudge[i]}>
                   {name}
                 </text>
-                {solvedPoints
-                  .filter((p) => p.pitch >= FIRST && p.pitch <= LAST)
-                  .map((p) => (
-                    <circle key={p.pitch} cx={x(p.pitch)} cy={y(p[key])} r={4} />
-                  ))}
+                {solvedPoints.map((p) => (
+                  <circle key={p.pitch} cx={x(p.pitch)} cy={y(p[key])} r={4} />
+                ))}
               </g>
             ))}
           </>

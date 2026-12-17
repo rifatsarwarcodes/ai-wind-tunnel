@@ -33,27 +33,33 @@ interface Row {
   active: boolean;
 }
 
+/**
+ * Only a checked flow gets a margin. Margins for bare predictions hold for shapes like those in the
+ * training data, but on unfamiliar ones they held in fewer than one case in four (docs/research.md).
+ */
+function checkedDrag(estimate?: Estimate): string | undefined {
+  if (!estimate) return undefined;
+  const { coefficients, judgement } = estimate;
+  const drag = coefficients[0].toFixed(2);
+  if (!judgement || judgement.verdict === "unfamiliar") return drag;
+  // Rounded up: a margin must never look smaller than it is.
+  const width = Math.ceil(100 * coefficients[0] * judgement.dragMargin) / 100;
+  return `${drag} ± ${width.toFixed(2)}`;
+}
+
 function rows({ stage, predicted, checked, solve }: State): Row[] {
-  const withMargin = (e?: Estimate): string | undefined => {
-    if (!e) return undefined;
-    const drag = e.coefficients[0];
-    const margin = e.judgement && e.judgement.verdict !== "unfamiliar" && e.judgement.dragMargin;
-    // Rounded up: a margin must never look smaller than it is.
-    const width = (Math.ceil(100 * drag * (margin || 0)) / 100).toFixed(2);
-    return margin ? `${drag.toFixed(2)} ± ${width}` : drag.toFixed(2);
-  };
   const better = (solve ?? checked)?.coefficients[0];
   return [
     {
       name: "Predicted",
       how: predicted && better ? miss(predicted.coefficients[0], better) : "by the AI",
-      drag: better ? predicted?.coefficients[0].toFixed(2) : withMargin(predicted),
+      drag: predicted?.coefficients[0].toFixed(2),
       active: stage === "predicted",
     },
     {
       name: "Checked",
       how: "by a short simulation",
-      drag: withMargin(checked),
+      drag: checkedDrag(checked),
       active: stage === "checked",
     },
     {
@@ -69,7 +75,7 @@ export function Reading({ session, state }: { session: Session; state: State }) 
   const { stage, predicted, checked, solve } = state;
   const newest = checked ?? predicted;
   const coefficients = solve?.coefficients ?? newest?.coefficients;
-  const verdict = stage === "solved" ? "solved" : newest?.judgement?.verdict;
+  const verdict = stage === "solved" ? "solved" : checked?.judgement?.verdict;
 
   return (
     <section className="reading" aria-label="Results" data-verdict={verdict}>
@@ -125,6 +131,7 @@ function summary({ stage, predicted, checked, solve }: State): string {
     return `Settled after ${solve.steps.toLocaleString("en")} steps. The AI’s first guess for drag was ${miss} off.${wave}`;
   }
   if (stage === "solving") return "The simulation is taking over from the prediction.";
-  const judgement = (checked ?? predicted)?.judgement;
-  return judgement ? explain(judgement) : "A first look. The check starts when the controls rest.";
+  return checked?.judgement
+    ? explain(checked.judgement)
+    : "A first guess by the AI. The check starts when the controls rest.";
 }

@@ -43,7 +43,7 @@ export interface State {
 
 const LEVEL: Orientation = { pitch: 0, yaw: 0, roll: 0 };
 export const LIMITS = { pitch: 45, yaw: 90, roll: 90, reynolds: [20, 300] } as const;
-const SWEEP = Array.from({ length: 13 }, (_, i) => -30 + i * 5);
+const SWEEP = Array.from({ length: 19 }, (_, i) => -LIMITS.pitch + i * 5);
 /** Quiet time after the last change before the slower, more careful steps begin. */
 const PAUSE = 260;
 const HOME: Camera = { target: [57, 32, 29], distance: 152, azimuth: -2.0, elevation: 0.33 };
