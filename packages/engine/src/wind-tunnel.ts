@@ -10,7 +10,7 @@ import {
 } from "@tunnel/solver";
 import { Surrogate } from "@tunnel/surrogate";
 import { type Calibration, type CaseEvidence, type Judgement, judge } from "@tunnel/trust";
-import { DoubtMap } from "./doubt.ts";
+import { DoubtMap, type FieldEvidence } from "./doubt.ts";
 
 /** Solver steps in an audit: about a fifth of a full simulation from rest. */
 export const AUDIT_STEPS = 500;
@@ -66,11 +66,14 @@ export class WindTunnel {
   private readonly placer: BodyPlacer;
   private readonly comparer: FieldComparer;
   private readonly map: DoubtMap;
+  /** Mean flow over the second-to-last quarter of the audit. */
+  private readonly earlier: GPUBuffer;
   private readonly calibration?: Calibration;
   private placement: Placement = { scale: 1, length: 1 };
   private pose?: Pose;
   private area = 1;
   private seeded = false;
+  private dragDoubt = 0;
 
   static async create(
     gpu: Gpu,
@@ -83,13 +86,15 @@ export class WindTunnel {
       BodyPlacer.create(gpu, TUNNEL, TUNNEL.center),
       FieldComparer.create(gpu, TUNNEL),
     ]);
+    const earlier = gpu.storage("tunnel.earlier", solver.mean.size);
     const map = await DoubtMap.create(gpu, TUNNEL, {
       sdf: solver.sdf,
       claims: surrogate.doubt,
       predicted: surrogate.flow,
+      earlier,
       solved: solver.mean,
     });
-    return new WindTunnel(gpu, solver, surrogate, placer, comparer, map, calibration);
+    return new WindTunnel(gpu, solver, surrogate, placer, comparer, map, earlier, calibration);
   }
 
   private constructor(
@@ -99,6 +104,7 @@ export class WindTunnel {
     placer: BodyPlacer,
     comparer: FieldComparer,
     map: DoubtMap,
+    earlier: GPUBuffer,
     calibration?: Calibration,
   ) {
     this.gpu = gpu;
@@ -107,6 +113,7 @@ export class WindTunnel {
     this.placer = placer;
     this.comparer = comparer;
     this.map = map;
+    this.earlier = earlier;
     this.calibration = calibration;
     this.doubt = map.field;
     this.flow = gpu.storage("tunnel.flow", solver.mean.size);
@@ -148,11 +155,12 @@ export class WindTunnel {
     const start = performance.now();
     const views = mode === "careful" ? CAREFUL_VIEWS : 1;
     const { reynolds } = this.requirePose();
-    const { coefficients } = await this.surrogate.predict(
+    const { coefficients, expected, disagreement } = await this.surrogate.predict(
       reynolds / this.placement.length,
       this.area,
       views,
     );
+    this.dragDoubt = Math.hypot(expected[0], disagreement[0]);
     this.seeded = false;
     this.show(this.surrogate.flow);
     const estimate = this.report(coefficients, await this.map.measure(false), start);
@@ -175,10 +183,15 @@ export class WindTunnel {
   async audit(steps = AUDIT_STEPS): Promise<Estimate> {
     const start = performance.now();
     this.seedFromPrediction();
-    // The first half lets the solver react; the second half is what gets measured.
-    const every = 10;
-    const samples = Math.floor(steps / 2 / every);
-    await this.solver.advance(steps - samples * every);
+    // The first half lets the solver react. Comparing the two quarters after it shows the pace.
+    const every = 5;
+    const samples = Math.floor(steps / 4 / every);
+    await this.solver.advance(steps - 2 * samples * every);
+    this.solver.resetMean();
+    await this.solver.advanceSampled(samples, every);
+    this.gpu.submit((e) => {
+      e.copyBufferToBuffer(this.solver.mean, 0, this.earlier, 0, this.earlier.size);
+    });
     this.solver.resetMean();
     const forces = await this.solver.advanceSampled(samples, every);
     this.show(this.solver.mean);
@@ -207,6 +220,7 @@ export class WindTunnel {
   destroy(): void {
     this.flow.destroy();
     this.sdf.destroy();
+    this.earlier.destroy();
     for (const part of [this.solver, this.surrogate, this.placer, this.comparer, this.map]) {
       part.destroy();
     }
@@ -232,7 +246,8 @@ export class WindTunnel {
     });
   }
 
-  private report(coefficients: Coefficients, evidence: CaseEvidence, start: number): Estimate {
+  private report(coefficients: Coefficients, fields: FieldEvidence, start: number): Estimate {
+    const evidence = { ...fields, dragDoubt: this.dragDoubt };
     return {
       coefficients,
       evidence,

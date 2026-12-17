@@ -297,14 +297,22 @@ export class Surrogate {
     return this.gpu.half ? Float16Array.from(values) : values;
   }
 
-  /** Mean of the coarsest features, then two dense layers; returned in physical axes. */
+  /** Mean and peak of the normalised coarsest features, then two dense layers; returned in physical axes. */
   private forces(bottom: Float32Array, speed: number, size: number, s: Symmetry): Float32Array {
     const width = this.bottomChannels;
     const voxels = bottom.length / width;
-    const x = new Float32Array(width + 2);
-    for (let i = 0; i < bottom.length; i++) x[i % width] += bottom[i] / voxels;
-    x[width] = speed;
-    x[width + 1] = size;
+    const x = new Float32Array(2 * width + 2);
+    x.fill(Number.NEGATIVE_INFINITY, width, 2 * width);
+    for (let v = 0; v < bottom.length; v += width) {
+      const voxel = bottom.subarray(v, v + width);
+      const scale = 1 / Math.sqrt(voxel.reduce((s, f) => s + f * f, 0) / width + 1e-6);
+      for (let c = 0; c < width; c++) {
+        x[c] += (voxel[c] * scale) / voxels;
+        x[width + c] = Math.max(x[width + c], voxel[c] * scale);
+      }
+    }
+    x[2 * width] = speed;
+    x[2 * width + 1] = size;
     const y = this.force[1].apply(this.force[0].apply(x).map(silu));
     if (s.swap) [y[1], y[2], y[4], y[5]] = [y[2], y[1], y[5], y[4]];
     if (s.flipY) y[1] = -y[1];

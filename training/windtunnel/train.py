@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import torch
-from torch import Tensor
+from torch import Tensor, nn
 
 from windtunnel.data import Batch, batches, collate, read_case, transform
 from windtunnel.model import Surrogate
@@ -25,8 +25,9 @@ def flow_weights(sdf: Tensor) -> Tensor:
     return weights / weights.sum((1, 2, 3, 4), keepdim=True)
 
 
-def loss_terms(model: Surrogate, batch: Batch) -> dict[str, Tensor]:
-    fields, force = model(batch.sdf, batch.cell_reynolds, batch.area)
+def loss_terms(model: nn.Module, batch: Batch) -> dict[str, Tensor]:
+    with torch.autocast("cuda", torch.float16, enabled=batch.sdf.is_cuda):
+        fields, force = model(batch.sdf, batch.cell_reynolds, batch.area)
     target = batch.flow.clone()
     target[:, 0] -= 1
     weights = flow_weights(batch.sdf)
@@ -89,7 +90,7 @@ def schedule(step: int, total: int, warmup: int = 300) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, default=Path("../data"))
+    parser.add_argument("--data", type=Path, nargs="+", default=[Path("../data/train")])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=12000)
     parser.add_argument("--batch", type=int, default=4)
@@ -105,7 +106,9 @@ def main() -> None:
         if torch.cuda.is_available()
         else "cpu"
     )
-    paths = sorted((args.data / "train").glob("*.flow"))
+    paths = sorted((p for d in args.data for p in d.rglob("*.flow")), key=lambda p: p.name)
+    if any(not p.name.startswith("train-") for p in paths):
+        raise SystemExit("Only training cases may be used for training")
     held = [read_case(p) for p in paths[:HOLD_OUT]]
     held_batches = [collate(held[i : i + 4], device) for i in range(0, HOLD_OUT, 4)]
     feed = batches(paths[HOLD_OUT:], args.batch, device, args.seed)
@@ -119,55 +122,105 @@ def main() -> None:
         lr=args.lr,
         betas=(0.9, 0.98),
     )
-    plan = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: schedule(s, args.steps))
-    args.out.mkdir(parents=True, exist_ok=True)
-    checkpoint = args.out / "state.pt"
-    start = 0
-    if checkpoint.exists():
-        state = torch.load(checkpoint, map_location=device)
-        model.load_state_dict(state["model"])
-        average.load_state_dict(state["average"])
-        optimizer.load_state_dict(state["optimizer"])
-        plan.load_state_dict(state["plan"])
-        start = state["step"]
+    run = Run(model, average, optimizer, args.steps, args.out / "state.pt")
+    run.resume()
     count = sum(p.numel() for p in model.parameters())
     print(f"{device}: {count / 1e6:.2f}M parameters, {len(paths) - HOLD_OUT} cases", flush=True)
 
+    parallel = nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
+    scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
     clock = time.time()
-    flips = torch.Generator().manual_seed(args.seed + start)
-    for step in range(start, args.steps):
+    flips = torch.Generator().manual_seed(args.seed + run.step)
+    while run.step < args.steps:
         batch = next(feed)
         batch = transform(batch, *(bool(b) for b in torch.randint(2, (3,), generator=flips)))
-        terms = loss_terms(model, batch)
+        terms = loss_terms(parallel, batch)
         loss = sum(terms.values())
+        run.set_rate()
         optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
-        plan.step()
+        scaler.step(optimizer)
+        scaler.update()
         with torch.no_grad():
-            rate = min(0.999, (step + 1) / (step + 10))
+            rate = min(0.999, (run.step + 1) / (run.step + 10))
             torch._foreach_lerp_(list(average.parameters()), list(model.parameters()), 1 - rate)
-        done = step + 1
-        if done % 50 == 0:
+        run.step += 1
+        if run.step % 50 == 0:
             shown = {k: round(v.item(), 4) for k, v in terms.items()}
             pace = (time.time() - clock) / 50
             clock = time.time()
-            print(json.dumps({"step": done, "seconds": round(pace, 3), **shown}), flush=True)
-        if done % 500 == 0 or done == args.steps:
+            print(json.dumps({"step": run.step, "seconds": round(pace, 3), **shown}), flush=True)
+            if not math.isfinite(loss.item()):
+                run.roll_back()
+                scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
+                continue
+        if run.step % 500 == 0 or run.step == args.steps:
             scores = {k: round(v, 4) for k, v in evaluate(average, held_batches).items()}
-            print(json.dumps({"step": done, "held_out": scores}), flush=True)
-            state = {
-                "model": model.state_dict(),
-                "average": average.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "plan": plan.state_dict(),
-                "step": done,
-                "held_out": scores,
-            }
-            torch.save(state, checkpoint.with_suffix(".part"))
-            checkpoint.with_suffix(".part").rename(checkpoint)
+            print(json.dumps({"step": run.step, "held_out": scores}), flush=True)
+            run.save(scores)
             clock = time.time()
+
+
+class Run:
+    """Progress that survives interruption and divergence."""
+
+    def __init__(
+        self,
+        model: Surrogate,
+        average: Surrogate,
+        optimizer: torch.optim.Optimizer,
+        steps: int,
+        path: Path,
+    ):
+        self.parts = {"model": model, "average": average, "optimizer": optimizer}
+        self.optimizer = optimizer
+        self.base = optimizer.param_groups[0]["lr"]
+        self.steps = steps
+        self.path = path
+        self.step = 0
+        self.gentleness = 1.0
+        """Multiplies the learning rate; halved by every divergence."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def earlier(self) -> Path:
+        return self.path.with_name("earlier.pt")
+
+    def set_rate(self) -> None:
+        for group in self.optimizer.param_groups:
+            group["lr"] = self.base * self.gentleness * schedule(self.step, self.steps)
+
+    def resume(self) -> None:
+        if self.path.exists():
+            self._load(self.path)
+
+    def save(self, scores: dict[str, float]) -> None:
+        if self.path.exists():
+            self.path.replace(self.earlier)
+        parts = {name: part.state_dict() for name, part in self.parts.items()}
+        state = {**parts, "step": self.step, "gentleness": self.gentleness, "held_out": scores}
+        torch.save(state, self.path.with_suffix(".part"))
+        self.path.with_suffix(".part").rename(self.path)
+
+    def roll_back(self) -> None:
+        """Returns to the checkpoint before the last one, which may already be affected."""
+        failed, gentleness = self.step, self.gentleness / 2
+        source = self.earlier if self.earlier.exists() else self.path
+        if gentleness < 0.1 or not source.exists():
+            raise SystemExit(f"Training diverged at step {failed} and could not be rescued")
+        self._load(source)
+        self.gentleness = gentleness
+        note = {"diverged": failed, "back_to": self.step, "learning_rate_factor": gentleness}
+        print(json.dumps(note), flush=True)
+
+    def _load(self, path: Path) -> None:
+        state = torch.load(path, map_location="cpu")
+        for name, part in self.parts.items():
+            part.load_state_dict(state[name])
+        self.step = state["step"]
+        self.gentleness = state["gentleness"]
 
 
 if __name__ == "__main__":

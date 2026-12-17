@@ -24,7 +24,7 @@ describe("statistics", () => {
   });
 });
 
-/** Cases whose error follows the drift, with skewed noise the calibration knows nothing about. */
+/** Cases whose errors follow their signals, with skewed noise the calibration knows nothing about. */
 function population(seed: number, count: number, shift = 1): CalibrationCase[] {
   const r = rng(seed);
   return Array.from({ length: count }, () => {
@@ -35,7 +35,9 @@ function population(seed: number, count: number, shift = 1): CalibrationCase[] {
       evidence: {
         expected: error * noise(),
         disagreement: error * noise(),
+        dragDoubt: error * noise(),
         drift: error * noise(),
+        pace: audited * noise(),
       },
       error: { predicted: error, audited },
       dragError: { predicted: error * noise(), audited: audited * noise() },
@@ -46,19 +48,22 @@ function population(seed: number, count: number, shift = 1): CalibrationCase[] {
 
 describe("calibrated judgements", () => {
   it("cover new cases at the promised rate", () => {
-    let hits = 0;
+    let flow = 0;
+    let drag = 0;
     let total = 0;
     for (let trial = 0; trial < 60; trial++) {
       const calibration = calibrate(population(trial, 160));
       for (const c of population(10_000 + trial, 50)) {
-        const { bound } = judge(calibration, c.evidence);
-        hits += c.error.audited <= bound ? 1 : 0;
+        const { bound, dragMargin } = judge(calibration, c.evidence);
+        flow += c.error.audited <= bound ? 1 : 0;
+        drag += c.dragError.audited <= dragMargin ? 1 : 0;
         total += 1;
       }
     }
-    const rate = hits / total;
-    expect(rate).toBeGreaterThan(0.885);
-    expect(rate).toBeLessThan(0.94);
+    for (const hits of [flow, drag]) {
+      expect(hits / total).toBeGreaterThan(0.885);
+      expect(hits / total).toBeLessThan(0.94);
+    }
   });
 
   it("say so when a case lies beyond everything calibrated", () => {
@@ -67,9 +72,26 @@ describe("calibrated judgements", () => {
     expect(judge(calibration, strange.evidence).verdict).toBe("unfamiliar");
   });
 
+  it("do not raise the alarm over errors too small to matter", () => {
+    const calibration = calibrate(population(1, 160, 0.01));
+    for (const c of population(5, 50, 0.02)) {
+      expect(judge(calibration, c.evidence).verdict).not.toBe("doubtful");
+    }
+  });
+
+  it("widen the drag margin when the signals are worse", () => {
+    const calibration = calibrate(population(1, 160));
+    const [{ evidence }] = population(4, 1);
+    const worse = { ...evidence, pace: 3 * evidence.pace };
+    expect(judge(calibration, worse).dragMargin).toBeCloseTo(
+      3 * judge(calibration, evidence).dragMargin,
+      4,
+    );
+  });
+
   it("tell predictions and audits apart", () => {
     const calibration = calibrate(population(1, 160));
-    const { drift: _, ...before } = population(3, 1)[0].evidence;
+    const { drift: _drift, pace: _pace, ...before } = population(3, 1)[0].evidence;
     expect(judge(calibration, before).stage).toBe("predicted");
   });
 });

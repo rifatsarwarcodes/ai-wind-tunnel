@@ -1,9 +1,9 @@
 import { writeFileSync } from "node:fs";
 import {
-  auroc,
   type Calibration,
   type CalibrationCase,
   calibrate,
+  type Judgement,
   judge,
   quantile,
   spearman,
@@ -93,37 +93,52 @@ export function report(
 
   out.push("### Does it know when it is wrong?", "");
   out.push(
-    "Rank correlation between each signal and the true flow error of the prediction, and the probability that the signal ranks one of the worst 10 % of cases above an ordinary one.",
+    "Rank correlation between each signal and a true error. 1 means the signal sorts the cases perfectly from best to worst.",
     "",
   );
   const everyone = { name: "both together", cases: sets.flatMap((s) => s.cases) };
-  const signals: [string, (e: Evaluation) => number][] = [
-    ["Equation residual by finite differences (usual approach)", (e) => e.residual.predicted],
-    ["Error the network expects", (e) => audited(e).evidence.expected],
-    ["Disagreement between symmetric views", (e) => audited(e).evidence.disagreement],
-    ["Solver drift, 250 steps", (e) => audited(e, 250).evidence.drift],
-    ["**Solver drift, 500 steps**", (e) => audited(e).evidence.drift],
-  ];
   const groups = [...sets, everyone];
+  const ranking = (
+    target: (e: Evaluation) => number,
+    signals: [string, (e: Evaluation) => number][],
+  ): string[][] =>
+    signals.map(([label, signal]) => [
+      label,
+      ...groups.map(({ cases }) => spearman(cases.map(signal), cases.map(target)).toFixed(2)),
+    ]);
+  const names = groups.map((g) => g.name);
+  const evidence = (e: Evaluation) => audited(e).evidence;
   out.push(
     table(
-      ["Signal", ...groups.flatMap((g) => [`Rank correlation, ${g.name}`, "Finds worst 10 %"])],
-      signals.map(([label, signal]) => [
-        label,
-        ...groups.flatMap(({ cases }) => {
-          const truth = cases.map((e) => e.predicted.near);
-          const limit = quantile(truth, 0.9);
-          const score = cases.map(signal);
-          return [
-            spearman(score, truth).toFixed(2),
-            auroc(
-              score,
-              truth.map((t) => t > limit),
-            ).toFixed(2),
-          ];
-        }),
-      ]),
+      ["Signal for the error of the **prediction**", ...names],
+      ranking(
+        (e) => e.predicted.near,
+        [
+          ["Equation residual, finite differences (usual approach)", (e) => e.residual.predicted],
+          ["Disagreement between symmetric views", (e) => evidence(e).disagreement],
+          ["Error the network expects", (e) => evidence(e).expected],
+          ["**Solver drift, 250 steps**", (e) => audited(e, 250).evidence.drift],
+          ["**Solver drift, 500 steps**", (e) => evidence(e).drift],
+        ],
+      ),
     ),
+    "",
+    table(
+      ["Signal for the error that **remains after the check**", ...names],
+      ranking(
+        (e) => audited(e).error.near,
+        [
+          ["Error the network expects", (e) => evidence(e).expected],
+          ["Solver drift, 500 steps", (e) => evidence(e).drift],
+          ["**Pace of the solver at the end of the check**", (e) => evidence(e).pace],
+        ],
+      ),
+    ),
+    "",
+  );
+  const wrong = everyone.cases.map((e) => e.predicted.near / evidence(e).drift);
+  out.push(
+    `The drift is also the right size, not just the right order: the true error is ${median(wrong).toFixed(2)} times the drift, and between ${quantile(wrong, 0.05).toFixed(2)} and ${quantile(wrong, 0.95).toFixed(2)} times in nine cases out of ten.`,
     "",
   );
   const floors = everyone.cases.map((e) => e.residual.truth / e.residual.predicted);
@@ -140,22 +155,23 @@ export function report(
     table(
       ["Promise", ...sets.map((s) => s.name)],
       (["predicted", "audited"] as const).flatMap((stage) => {
-        const evidence = (e: Evaluation) => {
-          const { drift, ...own } = audited(e).evidence;
-          return stage === "audited" ? { ...own, drift } : own;
+        const judged = (e: Evaluation): Judgement => {
+          const { drift, pace, ...own } = audited(e).evidence;
+          return judge(calibration, stage === "audited" ? { ...own, drift, pace } : own);
         };
         const error = (e: Evaluation) => (stage === "audited" ? audited(e).error : e.predicted);
         const c = calibration.stages[stage];
         return [
           [
             `Flow error bound, ${stage}`,
-            ...sets.map((s) =>
-              share(s.cases, (e) => error(e).near <= judge(calibration, evidence(e)).bound),
-            ),
+            ...sets.map((s) => share(s.cases, (e) => error(e).near <= judged(e).bound)),
           ],
           [
-            `Drag interval (± ${percent(c.dragMargin)}), ${stage}`,
-            ...sets.map((s) => share(s.cases, (e) => error(e).drag <= c.dragMargin)),
+            `Drag interval, ${stage}`,
+            ...sets.map((s) => {
+              const width = median(s.cases.map((e) => judged(e).dragMargin));
+              return `${share(s.cases, (e) => error(e).drag <= judged(e).dragMargin)} (typically ± ${percent(width)})`;
+            }),
           ],
           [
             `Doubt map bounds 90 % of cells, ${stage}`,
@@ -163,9 +179,7 @@ export function report(
           ],
           [
             `Flagged as unfamiliar, ${stage}`,
-            ...sets.map((s) =>
-              share(s.cases, (e) => judge(calibration, evidence(e)).verdict === "unfamiliar"),
-            ),
+            ...sets.map((s) => share(s.cases, (e) => judged(e).verdict === "unfamiliar")),
           ],
         ];
       }),
