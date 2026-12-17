@@ -3,6 +3,8 @@
 Drop in a 3D shape and see how air flows around it, at once. The AI shows where it is unsure, a short
 simulation checks it, and one click runs the full simulation to settle the question.
 
+**[Try it in your browser](https://rifatsarwarcodes.github.io/ai-wind-tunnel/)**. It needs WebGPU and has been tested in Chrome.
+
 Everything runs in your browser, on your own graphics chip. No server, no upload, no account.
 
 ![A car in the tunnel: threads of air bend around it, the drag coefficient reads 2.18 ± 0.01](docs/images/car.jpg)
