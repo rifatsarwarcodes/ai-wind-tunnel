@@ -30,6 +30,10 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: apps/studio/dist
 
   training:
     runs-on: ubuntu-24.04
@@ -44,3 +48,19 @@ jobs:
       - run: uv pip install --torch-backend cpu -e . pytest ruff
       - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
       - run: .venv/bin/pytest -q
+
+  # Every push to main that passes both jobs goes live.
+  publish:
+    if: github.event_name == 'push'
+    needs: [web, training]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
